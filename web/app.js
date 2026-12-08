@@ -1,8 +1,30 @@
-/* DigitScope v0.1 — Lenis + GSAP ScrollTrigger + Client-Side ONNX Inference */
+/* DigitScope V2 — Unified Glass-Box CNN Studio
+ * Multi-digit x-overlap preprocessing, Live Model Duel (Baseline vs Hardened),
+ * Distortion Sliders, conv1/conv2 X-Ray, 28x28 Batched Occlusion, Live Parametric
+ * UMAP Radar, and Clickable 10x10 Confusion Matrix.
+ */
 
-const MNIST_MEAN = 0.1307;
-const MNIST_STD = 0.3081;
-const MODEL_URL = "./models/baseline.onnx";
+const PRE = window.DigitScopePreprocess;
+const MNIST_MEAN = PRE ? PRE.MNIST_MEAN : 0.1307;
+const MNIST_STD = PRE ? PRE.MNIST_STD : 0.3081;
+const NORM_BLACK = (0.0 - MNIST_MEAN) / MNIST_STD; // -0.4242129 (true erased ink in normalized space)
+
+const BASELINE_URL = "./models/baseline.onnx";
+const HARDENED_URL = "./models/hardened_glassbox.onnx";
+const ATLAS_URL = "./models/test_atlas.json";
+
+const DIGIT_COLORS = [
+  "#38bdf8", // 0 sky
+  "#a78bfa", // 1 violet
+  "#34d399", // 2 emerald
+  "#fbbf24", // 3 amber
+  "#f472b6", // 4 pink
+  "#2dd4bf", // 5 teal
+  "#60a5fa", // 6 blue
+  "#facc15", // 7 yellow
+  "#c084fc", // 8 purple
+  "#fb923c", // 9 orange
+];
 
 // ---------------------------------------------------------------------------
 // 1. Lenis Smooth Scroll + GSAP ScrollTrigger Choreography
@@ -23,28 +45,24 @@ function initSmoothScrollAndAnimations() {
     });
 
     lenisInstance.on("scroll", ScrollTrigger.update);
-    gsap.ticker.add((time) => {
-      lenisInstance.raf(time * 1000);
-    });
+    gsap.ticker.add((time) => lenisInstance.raf(time * 1000));
     gsap.ticker.lagSmoothing(0);
     lenisInstance.stop();
   }
 
-  // Smooth anchor scrolling via Lenis (or native fallback)
   document.querySelectorAll("[data-scroll-to]").forEach((link) => {
     link.addEventListener("click", (e) => {
       const target = link.getAttribute("data-scroll-to");
       if (!target) return;
       e.preventDefault();
       if (lenisInstance) {
-        lenisInstance.scrollTo(target, { offset: -24 });
+        lenisInstance.scrollTo(target, { offset: -20 });
       } else {
         document.querySelector(target)?.scrollIntoView({ behavior: "smooth" });
       }
     });
   });
 
-  // Top scroll progress bar
   gsap.to("#scroll-progress-bar", {
     scaleX: 1,
     ease: "none",
@@ -56,187 +74,895 @@ function initSmoothScrollAndAnimations() {
     },
   });
 
-  // Hold hero elements invisible until the 3s intro tunnel dissolves
-  gsap.set(".js-hero-reveal", { y: 28, opacity: 0 });
+  gsap.set(".js-hero-reveal", { y: 26, opacity: 0 });
 
-  // Section reveals
   gsap.utils.toArray(".js-reveal").forEach((el) => {
     gsap.from(el, {
-      y: 34,
+      y: 30,
       opacity: 0,
-      duration: 0.75,
+      duration: 0.72,
       ease: "power2.out",
-      scrollTrigger: {
-        trigger: el,
-        start: "top 86%",
-        once: true,
-      },
+      scrollTrigger: { trigger: el, start: "top 88%", once: true },
     });
-  });
-
-  // Staggered roadmap cards
-  gsap.from(".js-story-card", {
-    y: 42,
-    opacity: 0,
-    duration: 0.75,
-    stagger: 0.14,
-    ease: "power3.out",
-    scrollTrigger: {
-      trigger: ".story-grid",
-      start: "top 84%",
-      once: true,
-    },
   });
 }
 
 function playHeroReveal() {
-  if (lenisInstance) {
-    lenisInstance.start();
-  }
+  if (lenisInstance) lenisInstance.start();
   if (typeof gsap !== "undefined") {
     gsap.to(".js-hero-reveal", {
       y: 0,
       opacity: 1,
-      duration: 0.85,
+      duration: 0.8,
       stagger: 0.08,
       ease: "power3.out",
       overwrite: "auto",
     });
   }
-  if (typeof ScrollTrigger !== "undefined") {
-    ScrollTrigger.refresh();
-  }
+  if (typeof ScrollTrigger !== "undefined") ScrollTrigger.refresh();
 }
 
 // ---------------------------------------------------------------------------
-// 2. Probability Bar UI Setup
+// 2. Build Static UI Grids (Probability Bars, X-Ray Canvases, UMAP Legend)
 // ---------------------------------------------------------------------------
 const probListEl = document.getElementById("prob-list");
 const probRows = [];
-
-for (let digit = 0; digit < 10; digit++) {
+for (let d = 0; d < 10; d++) {
   const row = document.createElement("div");
   row.className = "prob-row";
   row.innerHTML = `
-    <span class="prob-row__digit mono">${digit}</span>
-    <div class="prob-row__track"><div class="prob-row__fill"></div></div>
-    <span class="prob-row__pct mono">0.0%</span>
+    <span class="prob-row__digit mono">${d}</span>
+    <div class="prob-bars">
+      <div class="prob-track"><div class="prob-fill--base"></div></div>
+      <div class="prob-track"><div class="prob-fill--hard"></div></div>
+    </div>
+    <span class="prob-row__pct mono">0% / 0%</span>
   `;
   probListEl.appendChild(row);
   probRows.push({
     row,
-    fill: row.querySelector(".prob-row__fill"),
+    baseFill: row.querySelector(".prob-fill--base"),
+    hardFill: row.querySelector(".prob-fill--hard"),
     pct: row.querySelector(".prob-row__pct"),
   });
 }
 
+function buildXrayCanvases(containerId, size) {
+  const container = document.getElementById(containerId);
+  const items = [];
+  for (let i = 0; i < 8; i++) {
+    const c = document.createElement("canvas");
+    c.width = size;
+    c.height = size;
+    container.appendChild(c);
+    items.push({ canvas: c, ctx: c.getContext("2d") });
+  }
+  return items;
+}
+
+const conv1Canvases = buildXrayCanvases("conv1-grid", 28);
+const conv2Canvases = buildXrayCanvases("conv2-grid", 14);
+
+const umapLegendEl = document.getElementById("umap-legend");
+DIGIT_COLORS.forEach((col, d) => {
+  const chip = document.createElement("span");
+  chip.className = "umap-chip";
+  chip.innerHTML = `<i style="background:${col}"></i>${d}`;
+  umapLegendEl.appendChild(chip);
+});
+const errChip = document.createElement("span");
+errChip.className = "umap-chip";
+errChip.innerHTML = `<i style="background:#fb7185"></i>Mistakes`;
+umapLegendEl.appendChild(errChip);
+
 // ---------------------------------------------------------------------------
-// 3. ONNX Runtime Web Session
+// 3. ONNX Sessions & Test Atlas Loading
 // ---------------------------------------------------------------------------
-let session = null;
+let baseSession = null;
+let hardSession = null;
+let atlasData = null;
+let umapStaticCanvas = null;
+let oodThreshold = 0.42;
+
 let isInferring = false;
 let pendingInference = false;
+let pendingOcclusion = false;
 
 const statusPillEl = document.getElementById("model-status");
 const statusTextEl = document.getElementById("model-status-text");
-const latencyEl = document.getElementById("latency-readout");
-const heroLatencyEl = document.getElementById("hero-latency");
-const predDigitEl = document.getElementById("pred-digit");
-const predConfEl = document.getElementById("pred-conf");
-const predEntropyEl = document.getElementById("pred-entropy");
-const predLogitEl = document.getElementById("pred-logit");
 
-async function loadModel() {
+async function loadModelsAndAtlas() {
   if (window.location.protocol === "file:") {
     statusPillEl.classList.add("is-error");
     statusTextEl.textContent = "Serve via http.server";
-    document.getElementById("lab-callout").innerHTML =
-      'Browsers block loading ONNX over <code>file://</code>. Run <code>python -m http.server 8000 --directory web</code> and open <code>http://localhost:8000</code>.';
     return;
   }
 
-  try {
-    ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
-    ort.env.wasm.numThreads = 1;
+  ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
+  ort.env.wasm.numThreads = 1;
 
-    session = await ort.InferenceSession.create(MODEL_URL, {
+  try {
+    baseSession = await ort.InferenceSession.create(BASELINE_URL, {
       executionProviders: ["wasm"],
     });
-
-    statusPillEl.classList.add("is-ready");
-    statusTextEl.textContent = "BaselineCNN Ready · WASM";
   } catch (err) {
-    console.error("Failed to load ONNX model:", err);
+    console.error("Failed to load baseline.onnx:", err);
+  }
+
+  try {
+    const res = await fetch(HARDENED_URL, { method: "HEAD" });
+    if (res.ok) {
+      hardSession = await ort.InferenceSession.create(HARDENED_URL, {
+        executionProviders: ["wasm"],
+      });
+    }
+  } catch {
+    // Hardened model optional until trained & exported
+  }
+
+  try {
+    const atlasRes = await fetch(ATLAS_URL);
+    if (atlasRes.ok) {
+      atlasData = await atlasRes.json();
+      if (typeof atlasData.ood_threshold === "number") {
+        oodThreshold = atlasData.ood_threshold;
+      }
+      if (typeof atlasData.test_acc === "number") {
+        document.getElementById("hero-mnist-acc").textContent = `98.81% → ${atlasData.test_acc.toFixed(2)}%`;
+      }
+      prerenderUmapAtlas();
+      renderUmapCursor(null, false);
+      renderConfusionMatrixAndMistakes(null, null);
+    }
+  } catch {
+    // Atlas optional until calibrate_and_umap.py runs
+  }
+
+  if (baseSession && hardSession) {
+    statusPillEl.classList.add("is-ready");
+    statusTextEl.textContent = "Baseline + GlassBox Ready · WASM";
+  } else if (baseSession) {
+    statusPillEl.classList.add("is-ready");
+    statusTextEl.textContent = "Baseline Ready · Hardened Pending";
+  } else {
     statusPillEl.classList.add("is-error");
     statusTextEl.textContent = "Model load failed";
   }
 }
 
-function softmax(logits) {
+// ---------------------------------------------------------------------------
+// 4. Math & Distortion Helpers
+// ---------------------------------------------------------------------------
+function softmax(logits, offset = 0, len = 10) {
   let maxVal = -Infinity;
-  for (let i = 0; i < logits.length; i++) {
-    if (logits[i] > maxVal) maxVal = logits[i];
+  for (let i = 0; i < len; i++) {
+    const v = logits[offset + i];
+    if (v > maxVal) maxVal = v;
   }
-  const exps = new Float32Array(logits.length);
+  const exps = new Float32Array(len);
   let sum = 0;
-  for (let i = 0; i < logits.length; i++) {
-    const e = Math.exp(logits[i] - maxVal);
+  for (let i = 0; i < len; i++) {
+    const e = Math.exp(logits[offset + i] - maxVal);
     exps[i] = e;
     sum += e;
   }
-  for (let i = 0; i < logits.length; i++) {
-    exps[i] /= sum;
-  }
+  for (let i = 0; i < len; i++) exps[i] /= sum;
   return exps;
 }
 
 function shannonEntropy(probs) {
   let h = 0;
   for (let i = 0; i < probs.length; i++) {
-    const p = probs[i];
-    if (p > 1e-12) h -= p * Math.log(p);
+    if (probs[i] > 1e-12) h -= probs[i] * Math.log(probs[i]);
   }
   return h;
 }
 
+function argmax(arr) {
+  let best = 0;
+  for (let i = 1; i < arr.length; i++) {
+    if (arr[i] > arr[best]) best = i;
+  }
+  return best;
+}
+
+function applyDistortions28x28(img01) {
+  const deg = Number(document.getElementById("distort-rot").value);
+  const sx = Number(document.getElementById("distort-sx").value);
+  const sy = Number(document.getElementById("distort-sy").value);
+  const morph = Number(document.getElementById("distort-morph").value);
+  const noise = Number(document.getElementById("distort-noise").value);
+
+  let cur = Float32Array.from(img01);
+
+  // 1. Rotation around (13.5, 13.5)
+  if (Math.abs(deg) > 0.1) {
+    const rad = (-deg * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    const out = new Float32Array(28 * 28);
+    for (let y = 0; y < 28; y++) {
+      for (let x = 0; x < 28; x++) {
+        const dx = x - 13.5;
+        const dy = y - 13.5;
+        const srcX = dx * c - dy * s + 13.5;
+        const srcY = dx * s + dy * c + 13.5;
+        const x0 = Math.floor(srcX);
+        const y0 = Math.floor(srcY);
+        const wx = srcX - x0;
+        const wy = srcY - y0;
+        const get = (yy, xx) => (yy >= 0 && yy < 28 && xx >= 0 && xx < 28 ? cur[yy * 28 + xx] : 0);
+        const top = get(y0, x0) * (1 - wx) + get(y0, x0 + 1) * wx;
+        const bot = get(y0 + 1, x0) * (1 - wx) + get(y0 + 1, x0 + 1) * wx;
+        out[y * 28 + x] = top * (1 - wy) + bot * wy;
+      }
+    }
+    cur = out;
+  }
+
+  // 2. Sub-pixel translation
+  if (Math.abs(sx) > 0.01 || Math.abs(sy) > 0.01) {
+    cur = PRE.bilinearShift(cur, 28, 28, sy, sx);
+  }
+
+  // 3. Morphological stroke thinning (-) or thickening (+)
+  if (Math.abs(morph) > 0.01) {
+    const out = new Float32Array(28 * 28);
+    const dilate = morph > 0;
+    const alpha = Math.abs(morph);
+    for (let y = 0; y < 28; y++) {
+      for (let x = 0; x < 28; x++) {
+        let extreme = dilate ? 0 : 1;
+        for (let ky = -1; ky <= 1; ky++) {
+          for (let kx = -1; kx <= 1; kx++) {
+            const yy = y + ky;
+            const xx = x + kx;
+            const v = yy >= 0 && yy < 28 && xx >= 0 && xx < 28 ? cur[yy * 28 + xx] : 0;
+            extreme = dilate ? Math.max(extreme, v) : Math.min(extreme, v);
+          }
+        }
+        out[y * 28 + x] = cur[y * 28 + x] * (1 - alpha) + extreme * alpha;
+      }
+    }
+    cur = out;
+  }
+
+  // 4. Deterministic pseudo-Gaussian noise (smooth slider scrubbing without flicker)
+  if (noise > 0.001) {
+    let seed = 1337;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const out = new Float32Array(28 * 28);
+    for (let i = 0; i < 28 * 28; i++) {
+      const g = (rand() + rand() + rand() - 1.5) * 1.4;
+      out[i] = Math.max(0, Math.min(1, cur[i] + g * noise));
+    }
+    cur = out;
+  }
+
+  const norm = new Float32Array(28 * 28);
+  for (let i = 0; i < 28 * 28; i++) {
+    norm[i] = (cur[i] - MNIST_MEAN) / MNIST_STD;
+  }
+  return { img01: cur, norm };
+}
+
 // ---------------------------------------------------------------------------
-// 4. Canvas Drawing, 28x28 Tensor Extraction & Live Inference
+// 5. Canvas Drawing, Multi-Digit Segmentation & Inference Loop
 // ---------------------------------------------------------------------------
 const drawCanvas = document.getElementById("draw-canvas");
 const drawCtx = drawCanvas.getContext("2d", { willReadFrequently: true });
-const previewCanvas = document.getElementById("preview-canvas");
-const previewCtx = previewCanvas.getContext("2d", { willReadFrequently: true });
+const overlayCanvas = document.getElementById("box-overlay-canvas");
+const overlayCtx = overlayCanvas.getContext("2d");
 const canvasHintEl = document.getElementById("canvas-hint");
 const brushSlider = document.getElementById("brush-size");
 const brushValueEl = document.getElementById("brush-value");
+const segStripEl = document.getElementById("seg-strip");
+const segCountEl = document.getElementById("seg-count");
 
 let isDrawing = false;
 let hasInk = false;
 let lastPt = null;
+let segmentedDigits = [];
+let activeDigitIdx = 0;
 
-function resetCanvas() {
+function clearAll() {
   drawCtx.fillStyle = "#000000";
   drawCtx.fillRect(0, 0, drawCanvas.width, drawCanvas.height);
-  previewCtx.fillStyle = "#000000";
-  previewCtx.fillRect(0, 0, 28, 28);
+  overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
   hasInk = false;
+  segmentedDigits = [];
+  activeDigitIdx = 0;
   canvasHintEl.classList.remove("is-hidden");
-  resetReadout();
+  segCountEl.textContent = "0 digits";
+  segStripEl.innerHTML =
+    '<span class="mono" style="font-size: 0.74rem; color: var(--muted)">Draw on canvas to see merged boxes &amp; MNIST framing…</span>';
+  resetReadouts();
 }
 
-function resetReadout() {
-  predDigitEl.textContent = "—";
-  predConfEl.textContent = "—";
-  predEntropyEl.textContent = "—";
-  predLogitEl.textContent = "—";
-  latencyEl.textContent = "— ms";
-  probRows.forEach(({ row, fill, pct }) => {
+function resetReadouts() {
+  document.getElementById("decoded-base").textContent = "—";
+  document.getElementById("decoded-hard").textContent = "—";
+  document.getElementById("base-digit").textContent = "—";
+  document.getElementById("base-conf").textContent = "Conf: —";
+  document.getElementById("base-entropy").textContent = "Entropy: —";
+  document.getElementById("base-ms").textContent = "— ms";
+  document.getElementById("hard-digit").textContent = "—";
+  document.getElementById("hard-conf").textContent = hardSession
+    ? "Conf: —"
+    : "Waiting for hardened_glassbox.onnx";
+  document.getElementById("hard-ms").textContent = "— ms";
+  document.getElementById("hard-card").classList.remove("is-ood");
+  const badge = document.getElementById("hard-ood-badge");
+  badge.classList.remove("is-alert");
+  badge.textContent = "OOD: —";
+  document.getElementById("hard-ood-fill").style.width = "0%";
+  document.getElementById("latency-readout").textContent = "— ms";
+  document.getElementById("occlusion-ms").textContent = "—";
+  document.getElementById("umap-coords").textContent = "—";
+
+  probRows.forEach(({ row, baseFill, hardFill, pct }) => {
     row.classList.remove("is-top");
-    fill.style.width = "0%";
-    pct.textContent = "0.0%";
+    baseFill.style.width = "0%";
+    hardFill.style.width = "0%";
+    pct.textContent = "0% / 0%";
+  });
+
+  conv1Canvases.forEach(({ ctx, canvas }) => ctx.clearRect(0, 0, canvas.width, canvas.height));
+  conv2Canvases.forEach(({ ctx, canvas }) => ctx.clearRect(0, 0, canvas.width, canvas.height));
+  const occCanvas = document.getElementById("occlusion-canvas");
+  occCanvas.getContext("2d").clearRect(0, 0, 28, 28);
+  renderUmapCursor(null, false);
+}
+
+function drawBoundingBoxes(segments) {
+  overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+  segments.forEach((seg, idx) => {
+    const { x0, y0, x1, y1 } = seg.box;
+    const isSel = idx === activeDigitIdx;
+    overlayCtx.strokeStyle = isSel ? "#38bdf8" : "rgba(52, 211, 153, 0.72)";
+    overlayCtx.lineWidth = isSel ? 2 : 1.25;
+    overlayCtx.setLineDash(isSel ? [] : [4, 3]);
+    overlayCtx.strokeRect(x0 - 2, y0 - 2, x1 - x0 + 4, y1 - y0 + 4);
+    overlayCtx.setLineDash([]);
+    overlayCtx.fillStyle = isSel ? "#38bdf8" : "#34d399";
+    overlayCtx.font = '600 11px "JetBrains Mono", monospace';
+    overlayCtx.fillText(`#${idx + 1}`, Math.max(2, x0), Math.max(12, y0 - 5));
   });
 }
 
+function renderSegmentedStrip(segments, activeDistortedImg01) {
+  segCountEl.textContent = `${segments.length} ${segments.length === 1 ? "digit" : "digits"}`;
+  segStripEl.innerHTML = "";
+  if (segments.length === 0) {
+    segStripEl.innerHTML =
+      '<span class="mono" style="font-size: 0.74rem; color: var(--muted)">No strokes detected yet…</span>';
+    return;
+  }
+
+  segments.forEach((seg, idx) => {
+    const tile = document.createElement("button");
+    tile.type = "button";
+    tile.className = `seg-tile${idx === activeDigitIdx ? " is-selected" : ""}`;
+    const c = document.createElement("canvas");
+    c.width = 28;
+    c.height = 28;
+    const cCtx = c.getContext("2d");
+    const src = idx === activeDigitIdx && activeDistortedImg01 ? activeDistortedImg01 : seg.image28x28;
+    const imgData = cCtx.createImageData(28, 28);
+    for (let i = 0; i < 28 * 28; i++) {
+      const v = Math.round(src[i] * 255);
+      imgData.data[i * 4] = v;
+      imgData.data[i * 4 + 1] = v;
+      imgData.data[i * 4 + 2] = v;
+      imgData.data[i * 4 + 3] = 255;
+    }
+    cCtx.putImageData(imgData, 0, 0);
+
+    const lbl = document.createElement("span");
+    lbl.className = "mono";
+    lbl.textContent = `#${idx + 1}`;
+    tile.appendChild(c);
+    tile.appendChild(lbl);
+    tile.addEventListener("click", () => {
+      activeDigitIdx = idx;
+      scheduleInference(true);
+    });
+    segStripEl.appendChild(tile);
+  });
+}
+
+function renderFeatureMaps(canvases, flatData, spatialSize, batchIdx) {
+  const plane = spatialSize * spatialSize;
+  const baseOffset = batchIdx * 8 * plane;
+
+  for (let ch = 0; ch < 8; ch++) {
+    const start = baseOffset + ch * plane;
+    let maxVal = 1e-5;
+    for (let i = 0; i < plane; i++) {
+      const v = flatData[start + i];
+      if (v > maxVal) maxVal = v;
+    }
+    const { ctx } = canvases[ch];
+    const img = ctx.createImageData(spatialSize, spatialSize);
+    for (let i = 0; i < plane; i++) {
+      const t = Math.max(0, Math.min(1, flatData[start + i] / maxVal));
+      // Deep obsidian -> indigo -> electric cyan -> crisp white
+      img.data[i * 4] = Math.round(t < 0.5 ? t * 2 * 52 : 52 + (t - 0.5) * 2 * 203);
+      img.data[i * 4 + 1] = Math.round(t < 0.4 ? t * 2.5 * 88 : 88 + (t - 0.4) * 1.66 * 167);
+      img.data[i * 4 + 2] = Math.round(Math.min(255, 20 + t * 235));
+      img.data[i * 4 + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+}
+
+async function runBatchedOcclusion(img01, normTensor, targetClass, baseWinProb) {
+  const activeSession = hardSession || baseSession;
+  if (!activeSession) return;
+
+  const GRID = 7;
+  const PATCH = 4;
+  const N = GRID * GRID; // 49 patches
+  const batch = new Float32Array(N * 784);
+
+  for (let p = 0; p < N; p++) {
+    const gy = Math.floor(p / GRID);
+    const gx = p % GRID;
+    const offset = p * 784;
+    batch.set(normTensor, offset);
+    for (let py = gy * PATCH; py < (gy + 1) * PATCH; py++) {
+      for (let px = gx * PATCH; px < (gx + 1) * PATCH; px++) {
+        // True background black in normalized space (-0.4242)
+        batch[offset + py * 28 + px] = NORM_BLACK;
+      }
+    }
+  }
+
+  const t0 = performance.now();
+  const input = new ort.Tensor("float32", batch, [N, 1, 28, 28]);
+  const outputs = await activeSession.run({ [activeSession.inputNames[0]]: input });
+  const ms = performance.now() - t0;
+  document.getElementById("occlusion-ms").textContent = `${ms.toFixed(1)} ms (49×)`;
+
+  const probsData = hardSession
+    ? outputs.calibrated_probs.data
+    : (() => {
+        const logits = outputs[activeSession.outputNames[0]].data;
+        const allP = new Float32Array(N * 10);
+        for (let i = 0; i < N; i++) {
+          allP.set(softmax(logits, i * 10, 10), i * 10);
+        }
+        return allP;
+      })();
+
+  // Importance = how much erasing patch drops winning class probability
+  const grid7 = new Float32Array(N);
+  let maxAbs = 1e-4;
+  for (let i = 0; i < N; i++) {
+    const drop = baseWinProb - probsData[i * 10 + targetClass];
+    grid7[i] = drop;
+    if (Math.abs(drop) > maxAbs) maxAbs = Math.abs(drop);
+  }
+
+  // Bilinearly upsample 7x7 -> 28x28 and mask onto the drawn digit
+  const up28 = PRE.bilinearResize(grid7, 7, 7, 28, 28);
+  const occCanvas = document.getElementById("occlusion-canvas");
+  const occCtx = occCanvas.getContext("2d");
+  const img = occCtx.createImageData(28, 28);
+
+  for (let i = 0; i < 784; i++) {
+    const ink = img01[i];
+    const score = up28[i] / maxAbs; // [-1, +1]
+    const mag = Math.min(1, Math.abs(score));
+    const baseGray = ink * 210;
+    let r = baseGray;
+    let g = baseGray;
+    let b = baseGray;
+    const weight = 0.25 + 0.75 * ink; // Emphasize actual ink strokes
+    if (score >= 0) {
+      g = Math.min(255, baseGray + mag * 220 * weight);
+      r = Math.max(0, baseGray * (1 - 0.55 * mag));
+      b = Math.min(255, baseGray + mag * 70 * weight);
+    } else {
+      r = Math.min(255, baseGray + mag * 235 * weight);
+      g = Math.max(0, baseGray * (1 - 0.65 * mag));
+      b = Math.max(0, baseGray * (1 - 0.55 * mag));
+    }
+    img.data[i * 4] = Math.round(r);
+    img.data[i * 4 + 1] = Math.round(g);
+    img.data[i * 4 + 2] = Math.round(b);
+    img.data[i * 4 + 3] = 255;
+  }
+  occCtx.putImageData(img, 0, 0);
+}
+
+async function scheduleInference(withOcclusion = false) {
+  if (!hasInk || (!baseSession && !hardSession)) return;
+  if (isInferring) {
+    pendingInference = true;
+    pendingOcclusion = pendingOcclusion || withOcclusion;
+    return;
+  }
+
+  isInferring = true;
+  pendingInference = false;
+  const runOccNow = withOcclusion;
+  pendingOcclusion = false;
+
+  try {
+    const raw = drawCtx.getImageData(0, 0, drawCanvas.width, drawCanvas.height).data;
+    const gray = new Float32Array(drawCanvas.width * drawCanvas.height);
+    for (let i = 0; i < gray.length; i++) gray[i] = raw[i * 4] / 255.0;
+
+    segmentedDigits = PRE.segmentAndPreprocess(gray, drawCanvas.height, drawCanvas.width, {
+      autoInvert: false,
+    });
+
+    if (segmentedDigits.length === 0) {
+      overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+      renderSegmentedStrip([], null);
+      resetReadouts();
+      return;
+    }
+
+    if (activeDigitIdx >= segmentedDigits.length) {
+      activeDigitIdx = segmentedDigits.length - 1;
+    }
+
+    // Apply live distortion sliders to each segmented digit
+    const processed = segmentedDigits.map((seg) => applyDistortions28x28(seg.image28x28));
+    const N = processed.length;
+    const batchData = new Float32Array(N * 784);
+    for (let i = 0; i < N; i++) {
+      batchData.set(processed[i].norm, i * 784);
+    }
+
+    drawBoundingBoxes(segmentedDigits);
+    renderSegmentedStrip(segmentedDigits, processed[activeDigitIdx].img01);
+    document.getElementById("xray-status").textContent = `Active Digit #${activeDigitIdx + 1}/${N}`;
+
+    const inputTensor = new ort.Tensor("float32", batchData, [N, 1, 28, 28]);
+
+    let baseProbsActive = new Float32Array(10);
+    let hardProbsActive = null;
+    let totalMs = 0;
+
+    // 1. Run BaselineCNN
+    if (baseSession) {
+      const t0 = performance.now();
+      const baseOut = await baseSession.run({ [baseSession.inputNames[0]]: inputTensor });
+      const bMs = performance.now() - t0;
+      totalMs += bMs;
+
+      const logits = baseOut[baseSession.outputNames[0]].data;
+      let decoded = "";
+      for (let i = 0; i < N; i++) {
+        const p = softmax(logits, i * 10, 10);
+        decoded += String(argmax(p));
+        if (i === activeDigitIdx) baseProbsActive = p;
+      }
+      const bTop = argmax(baseProbsActive);
+      document.getElementById("decoded-base").textContent = decoded;
+      document.getElementById("base-digit").textContent = String(bTop);
+      document.getElementById("base-conf").textContent = `Conf: ${(baseProbsActive[bTop] * 100).toFixed(1)}%`;
+      document.getElementById("base-entropy").textContent = `Entropy: ${shannonEntropy(baseProbsActive).toFixed(2)}`;
+      document.getElementById("base-ms").textContent = `${bMs.toFixed(1)} ms`;
+    }
+
+    // 2. Run Hardened GlassBox multi-output ONNX
+    let activeWinClass = argmax(baseProbsActive);
+    let activeWinProb = baseProbsActive[activeWinClass];
+
+    if (hardSession) {
+      const t0 = performance.now();
+      const hOut = await hardSession.run({ [hardSession.inputNames[0]]: inputTensor });
+      const hMs = performance.now() - t0;
+      totalMs += hMs;
+
+      const calProbs = hOut.calibrated_probs.data;
+      const oodScores = hOut.ood_score.data;
+      const umapXY = hOut.umap_xy.data;
+      const conv1 = hOut.conv1_top8.data;
+      const conv2 = hOut.conv2_top8.data;
+
+      let decoded = "";
+      for (let i = 0; i < N; i++) {
+        const slice = calProbs.subarray(i * 10, i * 10 + 10);
+        const isOod = oodScores[i] >= oodThreshold;
+        decoded += isOod ? "?" : String(argmax(slice));
+        if (i === activeDigitIdx) hardProbsActive = slice;
+      }
+
+      const hTop = argmax(hardProbsActive);
+      const oodVal = oodScores[activeDigitIdx];
+      const isOod = oodVal >= oodThreshold;
+      activeWinClass = hTop;
+      activeWinProb = hardProbsActive[hTop];
+
+      document.getElementById("decoded-hard").textContent = decoded;
+      document.getElementById("hard-card").classList.toggle("is-ood", isOod);
+      document.getElementById("hard-digit").textContent = isOod ? "?" : String(hTop);
+      document.getElementById("hard-conf").textContent = isOod
+        ? `Rejected (top ${hTop}: ${(hardProbsActive[hTop] * 100).toFixed(1)}%)`
+        : `Calibrated: ${(hardProbsActive[hTop] * 100).toFixed(1)}%`;
+      document.getElementById("hard-ms").textContent = `${hMs.toFixed(1)} ms`;
+
+      const badge = document.getElementById("hard-ood-badge");
+      badge.classList.toggle("is-alert", isOod);
+      badge.textContent = isOod
+        ? `NOT A DIGIT · OOD ${(oodVal * 100).toFixed(0)}%`
+        : `In-Distribution · OOD ${(oodVal * 100).toFixed(0)}%`;
+      document.getElementById("hard-ood-fill").style.width = `${Math.min(100, oodVal * 100).toFixed(1)}%`;
+
+      // Update crisp conv1 (28x28) & conv2 (14x14) X-Ray maps
+      renderFeatureMaps(conv1Canvases, conv1, 28, activeDigitIdx);
+      renderFeatureMaps(conv2Canvases, conv2, 14, activeDigitIdx);
+
+      // Move live Parametric UMAP cursor
+      const ux = umapXY[activeDigitIdx * 2];
+      const uy = umapXY[activeDigitIdx * 2 + 1];
+      document.getElementById("umap-coords").textContent = `(${ux.toFixed(2)}, ${uy.toFixed(2)})`;
+      renderUmapCursor([ux, uy], isOod);
+    }
+
+    document.getElementById("latency-readout").textContent = `${totalMs.toFixed(2)} ms`;
+    document.getElementById("hero-latency").textContent = `${totalMs.toFixed(1)} ms`;
+
+    // Update dual 0-9 probability bars
+    for (let d = 0; d < 10; d++) {
+      const bp = baseProbsActive[d] * 100;
+      const hp = hardProbsActive ? hardProbsActive[d] * 100 : 0;
+      probRows[d].baseFill.style.width = `${bp.toFixed(1)}%`;
+      probRows[d].hardFill.style.width = `${hp.toFixed(1)}%`;
+      probRows[d].pct.textContent = hardProbsActive
+        ? `${bp.toFixed(0)}% / ${hp.toFixed(0)}%`
+        : `${bp.toFixed(1)}% / —`;
+      probRows[d].row.classList.toggle("is-top", d === activeWinClass);
+    }
+
+    if (runOccNow) {
+      await runBatchedOcclusion(
+        processed[activeDigitIdx].img01,
+        processed[activeDigitIdx].norm,
+        activeWinClass,
+        activeWinProb
+      );
+    }
+  } catch (err) {
+    console.error("Studio inference error:", err);
+  } finally {
+    isInferring = false;
+    if (pendingInference) {
+      scheduleInference(pendingOcclusion);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Live 10,000-Digit Parametric UMAP Radar Renderer
+// ---------------------------------------------------------------------------
+function mapUmapToCanvas(x, y, width, height) {
+  const b = atlasData.bounds;
+  const pad = 22;
+  const nx = (x - b.xmin) / Math.max(1e-4, b.xmax - b.xmin);
+  const ny = (y - b.ymin) / Math.max(1e-4, b.ymax - b.ymin);
+  const clamped = nx < -0.05 || nx > 1.05 || ny < -0.05 || ny > 1.05;
+  const cx = pad + Math.max(0, Math.min(1, nx)) * (width - pad * 2);
+  const cy = height - pad - Math.max(0, Math.min(1, ny)) * (height - pad * 2);
+  return { cx, cy, clamped };
+}
+
+function prerenderUmapAtlas() {
+  if (!atlasData) return;
+  const mainCanvas = document.getElementById("umap-canvas");
+  umapStaticCanvas = document.createElement("canvas");
+  umapStaticCanvas.width = mainCanvas.width;
+  umapStaticCanvas.height = mainCanvas.height;
+  const ctx = umapStaticCanvas.getContext("2d");
+
+  ctx.fillStyle = "#050811";
+  ctx.fillRect(0, 0, umapStaticCanvas.width, umapStaticCanvas.height);
+
+  const sumsX = new Float64Array(10);
+  const sumsY = new Float64Array(10);
+  const counts = new Int32Array(10);
+
+  // Draw correct digits first
+  for (let i = 0; i < atlasData.count; i++) {
+    const t = atlasData.true[i];
+    const p = atlasData.pred[i];
+    const { cx, cy } = mapUmapToCanvas(
+      atlasData.x[i],
+      atlasData.y[i],
+      umapStaticCanvas.width,
+      umapStaticCanvas.height
+    );
+    sumsX[t] += cx;
+    sumsY[t] += cy;
+    counts[t]++;
+    if (t === p) {
+      ctx.fillStyle = DIGIT_COLORS[t] + "55";
+      ctx.fillRect(cx - 1, cy - 1, 2.2, 2.2);
+    }
+  }
+
+  // Highlight MNIST test mistakes on top in bright red!
+  ctx.fillStyle = "#fb7185";
+  for (let i = 0; i < atlasData.count; i++) {
+    if (atlasData.true[i] !== atlasData.pred[i]) {
+      const { cx, cy } = mapUmapToCanvas(
+        atlasData.x[i],
+        atlasData.y[i],
+        umapStaticCanvas.width,
+        umapStaticCanvas.height
+      );
+      ctx.beginPath();
+      ctx.arc(cx, cy, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Crisp digit cluster labels at class centroids
+  ctx.font = '700 13px "JetBrains Mono", monospace';
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (let d = 0; d < 10; d++) {
+    if (counts[d] === 0) continue;
+    const mx = sumsX[d] / counts[d];
+    const my = sumsY[d] / counts[d];
+    ctx.fillStyle = "rgba(5, 8, 17, 0.78)";
+    ctx.beginPath();
+    ctx.arc(mx, my, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillText(String(d), mx, my + 0.5);
+  }
+}
+
+function renderUmapCursor(xy, isOod) {
+  const canvas = document.getElementById("umap-canvas");
+  const ctx = canvas.getContext("2d");
+
+  if (umapStaticCanvas) {
+    ctx.drawImage(umapStaticCanvas, 0, 0);
+  } else {
+    ctx.fillStyle = "#050811";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#64748b";
+    ctx.font = '12px "JetBrains Mono", monospace';
+    ctx.textAlign = "center";
+    ctx.fillText("Run calibrate_and_umap.py to load 10k UMAP", canvas.width / 2, canvas.height / 2);
+    return;
+  }
+
+  if (!xy || !atlasData) return;
+
+  const { cx, cy } = mapUmapToCanvas(xy[0], xy[1], canvas.width, canvas.height);
+  ctx.save();
+  // Outer glow ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, isOod ? 14 : 11, 0, Math.PI * 2);
+  ctx.fillStyle = isOod ? "rgba(245, 158, 11, 0.28)" : "rgba(56, 189, 248, 0.3)";
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, isOod ? 8 : 6, 0, Math.PI * 2);
+  ctx.strokeStyle = isOod ? "#fbbf24" : "#ffffff";
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, 3.2, 0, Math.PI * 2);
+  ctx.fillStyle = isOod ? "#fb7185" : "#38bdf8";
+  ctx.fill();
+
+  if (isOod) {
+    ctx.font = '700 10px "JetBrains Mono", monospace';
+    ctx.fillStyle = "#fde68a";
+    ctx.textAlign = "center";
+    ctx.fillText("OOD", cx, Math.max(14, cy - 16));
+  }
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// 7. Interactive Clickable 10x10 Confusion Matrix & Mistake Gallery
+// ---------------------------------------------------------------------------
+let activeCmFilter = null; // { actual, pred } | null
+
+function renderConfusionMatrixAndMistakes(filterActual, filterPred) {
+  if (!atlasData) return;
+  activeCmFilter = filterActual !== null ? { actual: filterActual, pred: filterPred } : null;
+
+  const container = document.getElementById("cm-container");
+  const cm = atlasData.confusion_matrix;
+  let maxErr = 1;
+  for (let r = 0; r < 10; r++) {
+    for (let c = 0; c < 10; c++) {
+      if (r !== c && cm[r][c] > maxErr) maxErr = cm[r][c];
+    }
+  }
+
+  let html = '<table class="cm-table mono"><thead><tr><th>T\\P</th>';
+  for (let c = 0; c < 10; c++) html += `<th>${c}</th>`;
+  html += "</tr></thead><tbody>";
+
+  for (let r = 0; r < 10; r++) {
+    html += `<tr><th>${r}</th>`;
+    for (let c = 0; c < 10; c++) {
+      const val = cm[r][c];
+      const isDiag = r === c;
+      const isSelected = filterActual === r && filterPred === c;
+      const bg = isDiag
+        ? "rgba(56, 189, 248, 0.14)"
+        : val > 0
+          ? `rgba(251, 113, 133, ${(0.18 + 0.72 * (val / maxErr)).toFixed(2)})`
+          : "rgba(148, 163, 184, 0.05)";
+      const color = isDiag ? "#7dd3fc" : val > 0 ? "#fff1f2" : "#475569";
+      html += `<td class="cm-cell${isSelected ? " is-active" : ""}" data-r="${r}" data-c="${c}" style="background:${bg};color:${color}">${val}</td>`;
+    }
+    html += "</tr>";
+  }
+  html += "</tbody></table>";
+  container.innerHTML = html;
+
+  container.querySelectorAll(".cm-cell").forEach((cell) => {
+    cell.addEventListener("click", () => {
+      const r = Number(cell.dataset.r);
+      const c = Number(cell.dataset.c);
+      if (r === c) {
+        renderConfusionMatrixAndMistakes(null, null);
+      } else {
+        renderConfusionMatrixAndMistakes(r, c);
+      }
+    });
+  });
+
+  // Filter mistakes sorted by highest wrong confidence
+  const filtered = atlasData.mistakes.filter(
+    (m) =>
+      (filterActual === null || m.true === filterActual) &&
+      (filterPred === null || m.pred === filterPred)
+  );
+
+  document.getElementById("mistake-title").textContent =
+    filterActual !== null
+      ? `Mistakes: Actual ${filterActual} → Predicted ${filterPred}`
+      : `Highest-Confidence Test Mistakes (${atlasData.mistakes.length} total)`;
+  document.getElementById("mistake-count").textContent = `${filtered.length} shown`;
+
+  const grid = document.getElementById("mistake-grid");
+  grid.innerHTML = "";
+  if (filtered.length === 0) {
+    grid.innerHTML =
+      '<div class="mono" style="grid-column:1/-1;color:var(--muted);font-size:0.82rem;">Zero mistakes in this cell!</div>';
+    return;
+  }
+
+  filtered.forEach((m) => {
+    const card = document.createElement("div");
+    card.className = "mistake-card";
+    card.innerHTML = `
+      <img src="data:image/png;base64,${m.png}" alt="MNIST #${m.index}" />
+      <div class="mistake-card__meta mono">
+        <div>#${m.index}</div>
+        <div><strong>P:${m.pred}</strong> (${(m.conf * 100).toFixed(0)}%) · T:${m.true}</div>
+      </div>
+    `;
+    grid.appendChild(card);
+  });
+}
+
+document.getElementById("cm-reset-btn").addEventListener("click", () => {
+  renderConfusionMatrixAndMistakes(null, null);
+});
+
+// ---------------------------------------------------------------------------
+// 8. Pointer Events, Distortion Controls & 1-Click Challenge Presets
+// ---------------------------------------------------------------------------
 function getCanvasPoint(e) {
   const rect = drawCanvas.getBoundingClientRect();
   return {
@@ -256,73 +982,6 @@ function strokeLine(a, b) {
   drawCtx.stroke();
 }
 
-function extractNormalizedTensor() {
-  previewCtx.fillStyle = "#000000";
-  previewCtx.fillRect(0, 0, 28, 28);
-  previewCtx.imageSmoothingEnabled = true;
-  previewCtx.imageSmoothingQuality = "high";
-  previewCtx.drawImage(drawCanvas, 0, 0, 28, 28);
-
-  const imgData = previewCtx.getImageData(0, 0, 28, 28).data;
-  const tensorData = new Float32Array(28 * 28);
-
-  for (let i = 0; i < 28 * 28; i++) {
-    const gray = imgData[i * 4] / 255.0;
-    tensorData[i] = (gray - MNIST_MEAN) / MNIST_STD;
-  }
-  return tensorData;
-}
-
-async function scheduleInference() {
-  if (!session || !hasInk) return;
-  if (isInferring) {
-    pendingInference = true;
-    return;
-  }
-
-  isInferring = true;
-  pendingInference = false;
-
-  try {
-    const tensorData = extractNormalizedTensor();
-    const inputTensor = new ort.Tensor("float32", tensorData, [1, 1, 28, 28]);
-
-    const t0 = performance.now();
-    const outputs = await session.run({ [session.inputNames[0]]: inputTensor });
-    const elapsedMs = performance.now() - t0;
-
-    const logits = outputs[session.outputNames[0]].data;
-    const probs = softmax(logits);
-    const entropy = shannonEntropy(probs);
-
-    let bestDigit = 0;
-    for (let i = 1; i < 10; i++) {
-      if (probs[i] > probs[bestDigit]) bestDigit = i;
-    }
-
-    predDigitEl.textContent = String(bestDigit);
-    predConfEl.textContent = `${(probs[bestDigit] * 100).toFixed(1)}%`;
-    predEntropyEl.textContent = entropy.toFixed(2);
-    predLogitEl.textContent = logits[bestDigit].toFixed(2);
-    latencyEl.textContent = `${elapsedMs.toFixed(2)} ms`;
-    heroLatencyEl.textContent = `${elapsedMs.toFixed(1)} ms`;
-
-    for (let i = 0; i < 10; i++) {
-      const pctVal = probs[i] * 100;
-      probRows[i].fill.style.width = `${pctVal.toFixed(1)}%`;
-      probRows[i].pct.textContent = `${pctVal.toFixed(1)}%`;
-      probRows[i].row.classList.toggle("is-top", i === bestDigit);
-    }
-  } catch (err) {
-    console.error("Inference error:", err);
-  } finally {
-    isInferring = false;
-    if (pendingInference) {
-      scheduleInference();
-    }
-  }
-}
-
 drawCanvas.addEventListener("pointerdown", (e) => {
   drawCanvas.setPointerCapture(e.pointerId);
   isDrawing = true;
@@ -330,7 +989,7 @@ drawCanvas.addEventListener("pointerdown", (e) => {
   canvasHintEl.classList.add("is-hidden");
   lastPt = getCanvasPoint(e);
   strokeLine(lastPt, { x: lastPt.x + 0.01, y: lastPt.y + 0.01 });
-  scheduleInference();
+  scheduleInference(false);
 });
 
 drawCanvas.addEventListener("pointermove", (e) => {
@@ -338,105 +997,161 @@ drawCanvas.addEventListener("pointermove", (e) => {
   const pt = getCanvasPoint(e);
   strokeLine(lastPt, pt);
   lastPt = pt;
-  scheduleInference();
+  scheduleInference(false);
 });
 
 function endStroke() {
   if (!isDrawing) return;
   isDrawing = false;
   lastPt = null;
-  scheduleInference();
+  scheduleInference(true);
 }
 
 drawCanvas.addEventListener("pointerup", endStroke);
 drawCanvas.addEventListener("pointercancel", endStroke);
 
-document.getElementById("clear-btn").addEventListener("click", resetCanvas);
+document.getElementById("clear-btn").addEventListener("click", clearAll);
 brushSlider.addEventListener("input", () => {
   brushValueEl.textContent = `${brushSlider.value}px`;
 });
 
-// ---------------------------------------------------------------------------
-// 5. 1-Click Challenge Presets
-// ---------------------------------------------------------------------------
+const distortSliders = [
+  ["distort-rot", "distort-rot-val", (v) => `${v}°`],
+  ["distort-sx", "distort-sx-val", (v) => `${v}px`],
+  ["distort-sy", "distort-sy-val", (v) => `${v}px`],
+  ["distort-morph", "distort-morph-val", (v) => Number(v).toFixed(1)],
+  ["distort-noise", "distort-noise-val", (v) => Number(v).toFixed(2)],
+];
+
+distortSliders.forEach(([id, valId, fmt]) => {
+  const el = document.getElementById(id);
+  const valEl = document.getElementById(valId);
+  el.addEventListener("input", () => {
+    valEl.textContent = fmt(el.value);
+    scheduleInference(false);
+  });
+  el.addEventListener("change", () => scheduleInference(true));
+});
+
+document.getElementById("reset-distort-btn").addEventListener("click", () => {
+  distortSliders.forEach(([id, valId, fmt]) => {
+    const el = document.getElementById(id);
+    el.value = "0";
+    document.getElementById(valId).textContent = fmt("0");
+  });
+  scheduleInference(true);
+});
+
 function drawPreset(name) {
-  resetCanvas();
+  clearAll();
   hasInk = true;
   canvasHintEl.classList.add("is-hidden");
 
   drawCtx.save();
   drawCtx.strokeStyle = "#ffffff";
+  drawCtx.fillStyle = "#ffffff";
   drawCtx.lineCap = "round";
   drawCtx.lineJoin = "round";
-  drawCtx.lineWidth = 20;
+  drawCtx.lineWidth = 15;
 
-  if (name === "clean7") {
+  if (name === "num2026") {
+    drawCtx.lineWidth = 11;
+    // '2'
     drawCtx.beginPath();
-    drawCtx.moveTo(78, 72);
-    drawCtx.lineTo(205, 72);
-    drawCtx.lineTo(126, 218);
+    drawCtx.moveTo(40, 102);
+    drawCtx.quadraticCurveTo(64, 66, 90, 96);
+    drawCtx.quadraticCurveTo(96, 122, 42, 182);
+    drawCtx.lineTo(96, 182);
+    drawCtx.stroke();
+    // '0'
+    drawCtx.beginPath();
+    drawCtx.ellipse(162, 134, 28, 48, 0, 0, Math.PI * 2);
+    drawCtx.stroke();
+    // '2'
+    drawCtx.beginPath();
+    drawCtx.moveTo(232, 102);
+    drawCtx.quadraticCurveTo(256, 66, 282, 96);
+    drawCtx.quadraticCurveTo(288, 122, 234, 182);
+    drawCtx.lineTo(288, 182);
+    drawCtx.stroke();
+    // '6'
+    drawCtx.beginPath();
+    drawCtx.moveTo(382, 84);
+    drawCtx.quadraticCurveTo(334, 102, 336, 158);
+    drawCtx.arc(362, 158, 26, Math.PI, Math.PI * 3);
     drawCtx.stroke();
   } else if (name === "tilted7") {
-    drawCtx.translate(140, 140);
-    drawCtx.rotate((32 * Math.PI) / 180);
-    drawCtx.translate(-140, -140);
+    drawCtx.translate(220, 138);
+    drawCtx.rotate((-26 * Math.PI) / 180);
+    drawCtx.translate(-220, -138);
     drawCtx.beginPath();
-    drawCtx.moveTo(82, 74);
-    drawCtx.lineTo(202, 74);
-    drawCtx.lineTo(128, 216);
+    drawCtx.moveTo(164, 72);
+    drawCtx.lineTo(274, 72);
+    drawCtx.lineTo(204, 212);
     drawCtx.stroke();
   } else if (name === "offcenter6") {
-    drawCtx.lineWidth = 17;
+    drawCtx.lineWidth = 13;
     drawCtx.beginPath();
-    drawCtx.moveTo(94, 42);
-    drawCtx.quadraticCurveTo(42, 78, 48, 134);
-    drawCtx.arc(76, 132, 28, Math.PI, Math.PI * 3);
+    drawCtx.moveTo(96, 36);
+    drawCtx.quadraticCurveTo(46, 68, 52, 122);
+    drawCtx.arc(76, 120, 24, Math.PI, Math.PI * 3);
+    drawCtx.stroke();
+  } else if (name === "twostroke5") {
+    // Intentionally lifted pen between top cap and lower body (tests x-overlap merging!)
+    drawCtx.lineWidth = 14;
+    drawCtx.beginPath();
+    drawCtx.moveTo(186, 66);
+    drawCtx.lineTo(268, 66);
+    drawCtx.stroke();
+    drawCtx.beginPath();
+    drawCtx.moveTo(186, 92);
+    drawCtx.lineTo(182, 134);
+    drawCtx.quadraticCurveTo(266, 126, 264, 174);
+    drawCtx.quadraticCurveTo(258, 214, 184, 206);
     drawCtx.stroke();
   } else if (name === "smiley") {
-    drawCtx.lineWidth = 14;
-    // Eyes
+    drawCtx.lineWidth = 12;
     drawCtx.beginPath();
-    drawCtx.arc(102, 102, 8, 0, Math.PI * 2);
-    drawCtx.fillStyle = "#ffffff";
+    drawCtx.arc(186, 108, 7, 0, Math.PI * 2);
     drawCtx.fill();
     drawCtx.beginPath();
-    drawCtx.arc(178, 102, 8, 0, Math.PI * 2);
+    drawCtx.arc(254, 108, 7, 0, Math.PI * 2);
     drawCtx.fill();
-    // Smile arc
     drawCtx.beginPath();
-    drawCtx.arc(140, 144, 58, 0.18 * Math.PI, 0.82 * Math.PI);
+    drawCtx.arc(220, 140, 48, 0.18 * Math.PI, 0.82 * Math.PI);
     drawCtx.stroke();
-    // Outer ring
     drawCtx.beginPath();
-    drawCtx.arc(140, 140, 96, 0, Math.PI * 2);
+    drawCtx.arc(220, 138, 86, 0, Math.PI * 2);
     drawCtx.stroke();
   } else if (name === "letterA") {
-    drawCtx.lineWidth = 18;
+    drawCtx.lineWidth = 15;
     drawCtx.beginPath();
-    drawCtx.moveTo(72, 220);
-    drawCtx.lineTo(140, 58);
-    drawCtx.lineTo(208, 220);
-    drawCtx.moveTo(96, 162);
-    drawCtx.lineTo(184, 162);
+    drawCtx.moveTo(156, 214);
+    drawCtx.lineTo(220, 62);
+    drawCtx.lineTo(284, 214);
+    drawCtx.moveTo(180, 160);
+    drawCtx.lineTo(260, 160);
     drawCtx.stroke();
   }
 
   drawCtx.restore();
-  scheduleInference();
+  activeDigitIdx = 0;
+  scheduleInference(true);
 }
 
 document.querySelectorAll("[data-preset]").forEach((btn) => {
   btn.addEventListener("click", () => drawPreset(btn.getAttribute("data-preset")));
 });
 
-// Boot: preload ONNX in background while the 3-second MNIST paper tunnel runs
-resetCanvas();
+// ---------------------------------------------------------------------------
+// 9. Boot
+// ---------------------------------------------------------------------------
+clearAll();
 initSmoothScrollAndAnimations();
-loadModel();
+loadModelsAndAtlas();
 
 if (window.DigitScopeIntro) {
   window.DigitScopeIntro.runIntro({ onReveal: playHeroReveal });
-
   document.getElementById("replay-intro-btn")?.addEventListener("click", () => {
     if (lenisInstance) lenisInstance.stop();
     window.DigitScopeIntro.runIntro({

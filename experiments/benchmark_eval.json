@@ -16,5 +16,23 @@
     "ood_auroc": 0.7844,
     "ood_false_conf_80_pct": 50.0,
     "ood_mean_max_conf_pct": 77.4
+  },
+  {
+    "model": "HardenedCNN",
+    "mnist_test_acc": 97.92,
+    "mnist_test_ece": 0.0117,
+    "freehand_raw_acc": 70.8,
+    "freehand_framed_acc": 88.4,
+    "freehand_ece": 0.0511,
+    "per_style_acc": {
+      "Natural & comfortable": 90.0,
+      "Tilted / slanted left or right": 82.0,
+      "Off-center (near a corner or edge)": 90.0,
+      "Fast, slightly messy handwriting": 90.0,
+      "Alternate style or thinner/thicker stroke": 90.0
+    },
+    "ood_auroc": 0.8153,
+    "ood_false_conf_80_pct": 64.0,
+    "ood_mean_max_conf_pct": 80.2
   }
 ]

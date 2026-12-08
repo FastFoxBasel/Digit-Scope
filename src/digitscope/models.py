@@ -1,7 +1,8 @@
-"""PyTorch model definitions, temperature calibration, and Mahalanobis OOD for DigitScope."""
+"""PyTorch model definitions, calibration, Mahalanobis OOD, and GlassBox ONNX wrapper."""
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import torch
@@ -96,7 +97,7 @@ class TemperatureScaler(nn.Module):
         return logits / self.temperature
 
     def fit(self, val_logits: torch.Tensor, val_labels: torch.Tensor) -> float:
-        """Fit temperature ``T`` via LBFGS minimizing negative log-likelihood."""
+        """Fit temperature ``T >= 1.0`` via LBFGS minimizing negative log-likelihood."""
         logits = val_logits.detach().float()
         labels = val_labels.detach().long()
         nll = nn.CrossEntropyLoss()
@@ -110,6 +111,9 @@ class TemperatureScaler(nn.Module):
             return loss
 
         optimizer.step(closure)
+        # Project onto T >= 1.0 (log_T >= 0.0) so calibration never sharpens OOD logits
+        with torch.no_grad():
+            self.log_temperature.clamp_(min=0.0, max=math.log(20.0))
         return float(self.temperature.item())
 
 
@@ -146,7 +150,6 @@ class MahalanobisOOD(nn.Module):
 
         centered = torch.cat(centered_parts, dim=0)
         cov = (centered.T @ centered) / max(1, centered.size(0) - 1)
-        # Shrinkage toward scaled identity guarantees invertibility & numerical stability
         diag_scale = float(torch.trace(cov).item() / dim) if dim > 0 else 1.0
         reg_cov = (1.0 - shrinkage) * cov + shrinkage * max(diag_scale, 1e-4) * torch.eye(
             dim, device=cov.device, dtype=cov.dtype
@@ -156,28 +159,86 @@ class MahalanobisOOD(nn.Module):
         self.class_means.copy_(means)
         self.precision.copy_(precision)
 
-        # Record in-distribution distance stats for clean z-score scaling
         dists = self.min_distance(emb)
         self.maha_mean.copy_(dists.mean())
         self.maha_std.copy_(dists.std().clamp(min=1e-4))
 
     def min_distance(self, embeddings: torch.Tensor) -> torch.Tensor:
         """Minimum Mahalanobis distance ``min_c sqrt((e - mu_c)^T Sigma^-1 (e - mu_c))``."""
-        # diff: [B, C, D]
         diff = embeddings.unsqueeze(1) - self.class_means.unsqueeze(0)
         proj = torch.matmul(diff, self.precision)
         sq_dist = (proj * diff).sum(dim=-1).clamp(min=0.0)
         return torch.sqrt(sq_dist + 1e-8).min(dim=1).values
 
     def forward(self, embeddings: torch.Tensor, calibrated_probs: torch.Tensor) -> torch.Tensor:
-        """Combined OOD score combining normalized softmax entropy and Mahalanobis distance."""
+        """Combined OOD score blending normalized softmax entropy & Mahalanobis distance."""
         entropy = -(calibrated_probs * torch.log(calibrated_probs.clamp(min=1e-7))).sum(dim=1)
-        norm_entropy = entropy / float(torch.log(torch.tensor(10.0)).item())  # [0, 1]
+        norm_entropy = entropy / math.log(10.0)
         maha = self.min_distance(embeddings)
         maha_z = ((maha - self.maha_mean) / self.maha_std).clamp(min=0.0)
-        # Blend: 0.5 * normalized entropy + 0.5 * sigmoid-squashed Mahalanobis z-score
         maha_prob = torch.sigmoid(0.65 * (maha_z - 2.0))
         return (0.5 * norm_entropy + 0.5 * maha_prob).unsqueeze(1)
+
+
+class ParametricUMAPHead(nn.Module):
+    """Tiny 2-layer MLP projecting 64-dim CNN embeddings into 2D UMAP coordinates (<0.1 ms)."""
+
+    def __init__(self, embedding_dim: int = 64, hidden_dim: int = 64) -> None:
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(embedding_dim, hidden_dim),
+            nn.ReLU(),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.ReLU(),
+            nn.Linear(hidden_dim, 2),
+        )
+
+    def forward(self, embeddings: torch.Tensor) -> torch.Tensor:
+        return self.net(embeddings)
+
+
+class GlassBoxWrapper(nn.Module):
+    """Single-pass multi-output ONNX module bundling HardenedCNN + Calibration + OOD + UMAP.
+
+    Outputs (in one <3 ms browser pass):
+    1. calibrated_probs: [B, 10]         (temperature-scaled softmax probabilities)
+    2. ood_score:        [B, 1]          (blended entropy + Mahalanobis OOD score in [0, 1])
+    3. umap_xy:          [B, 2]          (live 2D coordinates on the 10k MNIST cluster map)
+    4. conv1_top8:       [B, 8, 28, 28]  (crisp edge/stroke feature maps)
+    5. conv2_top8:       [B, 8, 14, 14]  (crisp deeper loop/corner feature maps)
+    """
+
+    def __init__(
+        self,
+        backbone: HardenedCNN,
+        scaler: TemperatureScaler,
+        ood_head: MahalanobisOOD,
+        umap_head: ParametricUMAPHead,
+        conv1_indices: list[int] | None = None,
+        conv2_indices: list[int] | None = None,
+    ) -> None:
+        super().__init__()
+        self.backbone = backbone
+        self.scaler = scaler
+        self.ood_head = ood_head
+        self.umap_head = umap_head
+
+        c1_idx = conv1_indices if conv1_indices is not None else list(range(8))
+        c2_idx = conv2_indices if conv2_indices is not None else list(range(8))
+        self.register_buffer("conv1_indices", torch.tensor(c1_idx, dtype=torch.long))
+        self.register_buffer("conv2_indices", torch.tensor(c2_idx, dtype=torch.long))
+
+    def forward(
+        self, x: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        logits, emb, c1, c3 = self.backbone.forward_features(x)
+        cal_logits = self.scaler(logits)
+        calibrated_probs = F.softmax(cal_logits, dim=1)
+        ood_score = self.ood_head(emb, calibrated_probs)
+        umap_xy = self.umap_head(emb)
+        conv1_top8 = torch.index_select(c1, dim=1, index=self.conv1_indices)
+        conv2_top8 = torch.index_select(c3, dim=1, index=self.conv2_indices)
+        return calibrated_probs, ood_score, umap_xy, conv1_top8, conv2_top8
 
 
 def compute_ece(probs: torch.Tensor, labels: torch.Tensor, n_bins: int = 15) -> float:
@@ -190,7 +251,11 @@ def compute_ece(probs: torch.Tensor, labels: torch.Tensor, n_bins: int = 15) -> 
 
     for i in range(n_bins):
         lo, hi = bin_edges[i], bin_edges[i + 1]
-        in_bin = (confidences > lo) & (confidences <= hi) if i > 0 else (confidences >= lo) & (confidences <= hi)
+        in_bin = (
+            (confidences > lo) & (confidences <= hi)
+            if i > 0
+            else (confidences >= lo) & (confidences <= hi)
+        )
         count = in_bin.sum().item()
         if count > 0:
             ece += (count / n) * torch.abs(accuracies[in_bin].mean() - confidences[in_bin].mean())

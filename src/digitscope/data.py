@@ -16,8 +16,12 @@ from torchvision import datasets, transforms
 MNIST_MEAN = 0.1307
 MNIST_STD = 0.3081
 
-# 1-indexed EMNIST(split="letters") classes that look like digits 1 and 0: I=9, L=12, O=15
-EXCLUDED_EMNIST_LETTER_IDS = {9, 12, 15}
+# 1-indexed EMNIST(split="letters") merges upper & lower case. Exclude classes whose
+# handwritten upper/lowercase glyphs overlap visually with digits 0-9:
+# B/b(2)~8/6, D(4)~0, G/g(7)~6/9, I/i(9)~1, J(10)~7/1, L/l(12)~1,
+# O/o(15)~0, Q/q(17)~9, S/s(19)~5, T/t(20)~7, Z/z(26)~2/7.
+# Retains 15 unmistakable letter classes: A, C, E, F, H, K, M, N, P, R, U, V, W, X, Y.
+EXCLUDED_EMNIST_LETTER_IDS = {2, 4, 7, 9, 10, 12, 15, 17, 19, 20, 26}
 
 
 def default_num_workers() -> int:
@@ -39,7 +43,7 @@ def set_seed(seed: int = 42) -> None:
 class RandomStrokeMorphology:
     """Randomly thin (erode) or thicken (dilate) [1, 28, 28] strokes in [0, 1]."""
 
-    def __init__(self, p: float = 0.45) -> None:
+    def __init__(self, p: float = 0.40) -> None:
         self.p = p
 
     def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
@@ -47,20 +51,17 @@ class RandomStrokeMorphology:
             return tensor
         x = tensor.unsqueeze(0)  # [1, 1, 28, 28]
         if random.random() < 0.5:
-            # Dilate (thicker pen stroke)
             out = F.max_pool2d(x, kernel_size=3, stride=1, padding=1)
         else:
-            # Erode (thinner pen stroke)
             out = -F.max_pool2d(-x, kernel_size=3, stride=1, padding=1)
-        # Blend partially so thinning never erases delicate strokes completely
-        alpha = random.uniform(0.35, 0.85)
+        alpha = random.uniform(0.35, 0.80)
         return (alpha * out.squeeze(0) + (1.0 - alpha) * tensor).clamp(0.0, 1.0)
 
 
 class RandomGaussianNoise:
     """Add subtle sensor/canvas noise in [0, 1] pixel space."""
 
-    def __init__(self, p: float = 0.3, std: float = 0.04) -> None:
+    def __init__(self, p: float = 0.25, std: float = 0.035) -> None:
         self.p = p
         self.std = std
 
@@ -79,18 +80,23 @@ def get_eval_transform() -> transforms.Compose:
 
 
 def get_hardened_train_transform() -> transforms.Compose:
-    """Handwriting domain-shift augmentations (tilt, shift, zoom, shear, stroke width, noise)."""
+    """Handwriting augmentations matched to MNIST-framed freehand inputs (keeps 20% clean)."""
     return transforms.Compose([
-        transforms.RandomAffine(
-            degrees=28,
-            translate=(0.12, 0.12),
-            scale=(0.80, 1.20),
-            shear=12,
-            fill=0,
+        transforms.RandomApply(
+            [
+                transforms.RandomAffine(
+                    degrees=22,
+                    translate=(0.08, 0.08),
+                    scale=(0.85, 1.15),
+                    shear=10,
+                    fill=0,
+                )
+            ],
+            p=0.80,
         ),
         transforms.ToTensor(),
-        RandomStrokeMorphology(p=0.45),
-        RandomGaussianNoise(p=0.30, std=0.04),
+        RandomStrokeMorphology(p=0.40),
+        RandomGaussianNoise(p=0.25, std=0.035),
         transforms.Normalize((MNIST_MEAN,), (MNIST_STD,)),
     ])
 
@@ -128,23 +134,26 @@ def stratified_split_indices(
 
 
 class ProceduralOutlierDataset(Dataset):
-    """Generates non-digit doodles (smileys, crosses, boxes, grids, scribbles) on the fly."""
+    """Generates anti-aliased non-digit doodles matching MNIST-framed brush strokes."""
 
-    def __init__(self, size: int = 12_000, seed: int = 42) -> None:
+    def __init__(self, size: int = 24_000, seed: int = 42) -> None:
         self.size = size
         self.seed = seed
 
     def __len__(self) -> int:
         return self.size
 
-    def _draw_line(self, img: np.ndarray, x0: float, y0: float, x1: float, y1: float, w: float = 1.2) -> None:
-        steps = max(2, int(max(abs(x1 - x0), abs(y1 - y0)) * 2))
+    def _draw_line(
+        self, img: np.ndarray, x0: float, y0: float, x1: float, y1: float, w: float = 1.4
+    ) -> None:
+        steps = max(3, int(max(abs(x1 - x0), abs(y1 - y0)) * 2.5))
         xs = np.linspace(x0, x1, steps)
         ys = np.linspace(y0, y1, steps)
-        yy, xx = np.ogrid[:28, :28]
+        yy, xx = np.mgrid[:28, :28]
         for x, y in zip(xs, ys):
-            mask = (xx - x) ** 2 + (yy - y) ** 2 <= w * w
-            img[mask] = np.maximum(img[mask], 0.95)
+            dist = np.sqrt((xx - x) ** 2 + (yy - y) ** 2)
+            val = np.clip((w + 0.55 - dist) / 0.9, 0.0, 1.0)
+            np.maximum(img, val, out=img)
 
     def _draw_circle(
         self,
@@ -152,82 +161,129 @@ class ProceduralOutlierDataset(Dataset):
         cx: float,
         cy: float,
         r: float,
-        thickness: float = 1.1,
+        thickness: float = 1.35,
         filled: bool = False,
         arc_range: tuple[float, float] | None = None,
     ) -> None:
         yy, xx = np.mgrid[:28, :28]
         dist = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
         if filled:
-            mask = dist <= r
+            val = np.clip((r + 0.5 - dist) / 0.85, 0.0, 1.0)
         else:
-            mask = np.abs(dist - r) <= thickness
+            val = np.clip((thickness + 0.45 - np.abs(dist - r)) / 0.85, 0.0, 1.0)
         if arc_range is not None:
             angles = np.arctan2(yy - cy, xx - cx)
             lo, hi = arc_range
-            mask = mask & (angles >= lo) & (angles <= hi)
-        img[mask] = np.maximum(img[mask], 0.95)
+            val = np.where((angles >= lo) & (angles <= hi), val, 0.0)
+        np.maximum(img, val.astype(np.float32), out=img)
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, int]:
         rng = np.random.default_rng(self.seed + idx * 7919)
         img = np.zeros((28, 28), dtype=np.float32)
-        kind = idx % 5
+        w = float(rng.uniform(1.05, 2.05))
+        kind = idx % 8
 
         if kind == 0:
-            # Smiley face (classic OOD trap for digit CNNs)
-            cx = float(rng.uniform(12.5, 15.5))
-            cy = float(rng.uniform(12.5, 15.5))
-            r = float(rng.uniform(8.0, 10.5))
-            self._draw_circle(img, cx, cy, r, thickness=1.0)
-            self._draw_circle(img, cx - r * 0.35, cy - r * 0.25, 1.3, filled=True)
-            self._draw_circle(img, cx + r * 0.35, cy - r * 0.25, 1.3, filled=True)
-            self._draw_circle(img, cx, cy + r * 0.05, r * 0.55, thickness=1.0, arc_range=(0.35, 2.75))
+            # Smiley / sad / winking face
+            cx, cy = float(rng.uniform(13.0, 15.0)), float(rng.uniform(13.0, 15.0))
+            r = float(rng.uniform(8.2, 10.2))
+            self._draw_circle(img, cx, cy, r, thickness=w * 0.8)
+            self._draw_circle(img, cx - r * 0.35, cy - r * 0.25, 1.35, filled=True)
+            self._draw_circle(img, cx + r * 0.35, cy - r * 0.25, 1.35, filled=True)
+            arc = (0.3, 2.84) if rng.random() < 0.7 else (-2.84, -0.3)
+            self._draw_circle(img, cx, cy + (1.0 if arc[0] > 0 else 3.2), r * 0.52, thickness=w * 0.75, arc_range=arc)
         elif kind == 1:
-            # X / star / cross
-            cx = float(rng.uniform(12.0, 16.0))
-            cy = float(rng.uniform(12.0, 16.0))
-            r = float(rng.uniform(6.0, 10.0))
-            n_rays = int(rng.integers(2, 5))
-            base_ang = float(rng.uniform(0, np.pi))
-            for k in range(n_rays):
-                ang = base_ang + k * (np.pi / n_rays)
-                self._draw_line(
-                    img,
-                    cx - r * np.cos(ang),
-                    cy - r * np.sin(ang),
-                    cx + r * np.cos(ang),
-                    cy + r * np.sin(ang),
-                    w=1.1,
-                )
+            # 5-point star / asterisk
+            cx, cy = float(rng.uniform(13.0, 15.0)), float(rng.uniform(13.0, 15.0))
+            r = float(rng.uniform(8.0, 10.2))
+            rot = float(rng.uniform(0, 2 * np.pi))
+            if rng.random() < 0.55:
+                pts = [
+                    (cx + r * np.cos(rot + k * 4 * np.pi / 5), cy + r * np.sin(rot + k * 4 * np.pi / 5))
+                    for k in range(6)
+                ]
+                for p0, p1 in itertools.pairwise(pts):
+                    self._draw_line(img, float(p0[0]), float(p0[1]), float(p1[0]), float(p1[1]), w * 0.85)
+            else:
+                for k in range(3):
+                    a = rot + k * np.pi / 3
+                    self._draw_line(img, cx - r * np.cos(a), cy - r * np.sin(a), cx + r * np.cos(a), cy + r * np.sin(a), w * 0.85)
         elif kind == 2:
-            # Box / triangle / polygon
-            x0, x1 = float(rng.uniform(4, 9)), float(rng.uniform(19, 24))
-            y0, y1 = float(rng.uniform(4, 9)), float(rng.uniform(19, 24))
-            self._draw_line(img, x0, y0, x1, y0)
-            self._draw_line(img, x1, y0, x1, y1)
-            self._draw_line(img, x1, y1, x0, y1)
-            self._draw_line(img, x0, y1, x0, y0)
-            if rng.random() < 0.5:
-                self._draw_line(img, x0, y0, x1, y1)
+            # Math symbols: +, x, =, #
+            sub = int(rng.integers(0, 4))
+            if sub == 0:
+                self._draw_line(img, 14, 5, 14, 23, w)
+                self._draw_line(img, 5, 14, 23, 14, w)
+            elif sub == 1:
+                self._draw_line(img, 5, 5, 23, 23, w)
+                self._draw_line(img, 23, 5, 5, 23, w)
+            elif sub == 2:
+                self._draw_line(img, 5, 10, 23, 10, w)
+                self._draw_line(img, 5, 18, 23, 18, w)
+            else:
+                for pos in (10, 18):
+                    self._draw_line(img, 5, pos, 23, pos, w * 0.8)
+                    self._draw_line(img, pos, 5, pos, 23, w * 0.8)
         elif kind == 3:
-            # Random multi-segment scribble
-            pts = rng.uniform(4.0, 24.0, size=(int(rng.integers(4, 8)), 2))
+            # Polygon: triangle, square, house
+            sub = int(rng.integers(0, 3))
+            if sub == 0:
+                pts = [(14, 4.5), (23, 22.5), (5, 22.5), (14, 4.5)]
+            elif sub == 1:
+                pts = [(5.5, 5.5), (22.5, 5.5), (22.5, 22.5), (5.5, 22.5), (5.5, 5.5)]
+            else:
+                pts = [(6, 23), (6, 12), (14, 4.5), (22, 12), (22, 23), (6, 23)]
+                self._draw_line(img, 6, 12, 22, 12, w * 0.85)
             for p0, p1 in itertools.pairwise(pts):
-                self._draw_line(img, float(p0[0]), float(p0[1]), float(p1[0]), float(p1[1]), w=1.0)
+                self._draw_line(img, p0[0], p0[1], p1[0], p1[1], w * 0.9)
+        elif kind == 4:
+            # Arrows & checkmarks
+            if rng.random() < 0.65:
+                self._draw_line(img, 5, 14, 23, 14, w)
+                self._draw_line(img, 15, 7, 23, 14, w)
+                self._draw_line(img, 15, 21, 23, 14, w)
+            else:
+                self._draw_line(img, 5, 15, 11, 22, w)
+                self._draw_line(img, 11, 22, 23, 6, w)
+        elif kind == 5:
+            # Heart / diamond
+            if rng.random() < 0.6:
+                ts = np.linspace(0, 2 * np.pi, 48)
+                xs = 14 + 0.55 * 16 * (np.sin(ts) ** 3)
+                ys = 13.5 - 0.52 * (13 * np.cos(ts) - 5 * np.cos(2 * ts) - 2 * np.cos(3 * ts) - np.cos(4 * ts))
+                for p0, p1 in itertools.pairwise(list(zip(xs, ys))):
+                    self._draw_line(img, float(p0[0]), float(p0[1]), float(p1[0]), float(p1[1]), w * 0.8)
+            else:
+                pts = [(14, 4.5), (23, 14), (14, 23.5), (5, 14), (14, 4.5)]
+                for p0, p1 in itertools.pairwise(pts):
+                    self._draw_line(img, p0[0], p0[1], p1[0], p1[1], w * 0.9)
+        elif kind == 6:
+            # Spiral / wave / zigzag
+            if rng.random() < 0.5:
+                ts = np.linspace(0, 4.2 * np.pi, 44)
+                rs = np.linspace(1.5, 10.2, 44)
+                rot = float(rng.uniform(0, 6.28))
+                xs = 14.0 + rs * np.cos(ts + rot)
+                ys = 14.0 + rs * np.sin(ts + rot)
+                for p0, p1 in itertools.pairwise(list(zip(xs, ys))):
+                    self._draw_line(img, float(p0[0]), float(p0[1]), float(p1[0]), float(p1[1]), w * 0.78)
+            else:
+                pts = [(4 + k * 4, 7 if k % 2 == 0 else 21) for k in range(6)]
+                for p0, p1 in itertools.pairwise(pts):
+                    self._draw_line(img, p0[0], p0[1], p1[0], p1[1], w * 0.9)
         else:
-            # Grid / stripes / textured blobs
-            step = int(rng.integers(5, 8))
-            for pos in range(4, 25, step):
-                self._draw_line(img, 4, pos, 24, pos, w=0.8)
-                self._draw_line(img, pos, 4, pos, 24, w=0.8)
+            # Multi-segment random scribble
+            pts = rng.uniform(4.5, 23.5, size=(int(rng.integers(5, 9)), 2))
+            for p0, p1 in itertools.pairwise(pts):
+                self._draw_line(img, float(p0[0]), float(p0[1]), float(p1[0]), float(p1[1]), w * 0.85)
 
-        img = np.clip(img + rng.normal(0.0, 0.03, size=img.shape).astype(np.float32), 0.0, 1.0)
+        img = np.clip(img + rng.normal(0.0, 0.025, size=img.shape).astype(np.float32), 0.0, 1.0)
         tensor = torch.from_numpy((img - MNIST_MEAN) / MNIST_STD).unsqueeze(0)
         return tensor, -1
 
 
 class TransposeTensor:
-    """Fix EMNIST's notorious transposed orientation so letters sit upright like MNIST."""
+    """Fix EMNIST's transposed orientation so letters sit upright like MNIST."""
 
     def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
         return tensor.transpose(-1, -2)
@@ -236,10 +292,10 @@ class TransposeTensor:
 def get_outlier_dataset(
     data_dir: str | Path = "data",
     use_emnist: bool = True,
-    procedural_size: int = 12_000,
+    procedural_size: int = 36_000,
     seed: int = 42,
 ) -> Dataset:
-    """Build Outlier Exposure dataset: upright EMNIST letters (excl. I/L/O) + procedural doodles."""
+    """Build balanced Outlier Exposure dataset (~50% upright EMNIST letters + ~50% doodles)."""
     procedural = ProceduralOutlierDataset(size=procedural_size, seed=seed)
     if not use_emnist:
         return procedural
@@ -247,7 +303,7 @@ def get_outlier_dataset(
     emnist_transform = transforms.Compose([
         transforms.ToTensor(),
         TransposeTensor(),
-        transforms.RandomAffine(degrees=15, translate=(0.1, 0.1), scale=(0.85, 1.15), fill=0),
+        transforms.RandomAffine(degrees=15, translate=(0.08, 0.08), scale=(0.86, 1.14), fill=0),
         transforms.Normalize((MNIST_MEAN,), (MNIST_STD,)),
     ])
     emnist = datasets.EMNIST(
@@ -262,6 +318,10 @@ def get_outlier_dataset(
         for i, label in enumerate(emnist.targets.tolist())
         if label not in EXCLUDED_EMNIST_LETTER_IDS
     ]
+    # Subsample EMNIST to match procedural_size so every OOD batch is ~50% letters / ~50% doodles
+    rng = random.Random(seed)
+    if len(keep_indices) > procedural_size:
+        keep_indices = rng.sample(keep_indices, procedural_size)
     return ConcatDataset([Subset(emnist, keep_indices), procedural])
 
 
@@ -274,20 +334,19 @@ def get_mnist_loaders(
     seed: int = 42,
     num_workers: int | None = None,
 ) -> dict[str, DataLoader]:
-    """Return stratified ``train`` (54k), ``val`` (6k), and ``test`` (10k) DataLoaders."""
+    """Return stratified ``train`` (54k), ``train_clean`` (54k), ``val`` (6k), and ``test`` (10k)."""
     workers = default_num_workers() if num_workers is None else num_workers
     eval_tf = get_eval_transform()
     train_tf = get_hardened_train_transform() if augment else eval_tf
 
-    # Two MNIST handles share the same underlying files so train gets augmentations
-    # while validation stays strictly deterministic.
     train_full = datasets.MNIST(root=str(data_dir), train=True, download=True, transform=train_tf)
-    val_full = datasets.MNIST(root=str(data_dir), train=True, download=True, transform=eval_tf)
+    clean_full = datasets.MNIST(root=str(data_dir), train=True, download=True, transform=eval_tf)
     test_ds = datasets.MNIST(root=str(data_dir), train=False, download=True, transform=eval_tf)
 
     train_idx, val_idx = stratified_split_indices(train_full.targets, val_total=val_total, seed=seed)
     train_sub = Subset(train_full, train_idx)
-    val_sub = Subset(val_full, val_idx)
+    train_clean_sub = Subset(clean_full, train_idx)
+    val_sub = Subset(clean_full, val_idx)
 
     pin = torch.cuda.is_available()
     gen = torch.Generator().manual_seed(seed)
@@ -300,6 +359,13 @@ def get_mnist_loaders(
             num_workers=workers,
             pin_memory=pin,
             generator=gen,
+        ),
+        "train_clean": DataLoader(
+            train_clean_sub,
+            batch_size=256,
+            shuffle=False,
+            num_workers=workers,
+            pin_memory=pin,
         ),
         "val": DataLoader(
             val_sub,

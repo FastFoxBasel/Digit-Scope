@@ -19,8 +19,17 @@ from digitscope.export_onnx import (
     DEFAULT_CHECKPOINT_CANDIDATES,
     DEFAULT_ONNX_PATH,
     export_baseline_onnx,
+    export_glassbox_onnx,
 )
-from digitscope.models import BaselineCNN, load_baseline_model
+from digitscope.models import (
+    BaselineCNN,
+    GlassBoxWrapper,
+    HardenedCNN,
+    MahalanobisOOD,
+    ParametricUMAPHead,
+    TemperatureScaler,
+    load_baseline_model,
+)
 
 
 def _find_checkpoint() -> Path | None:
@@ -30,11 +39,10 @@ def _find_checkpoint() -> Path | None:
     return None
 
 
-def _run_ort(onnx_path: Path, x_np: np.ndarray) -> np.ndarray:
+def _run_ort(onnx_path: Path, x_np: np.ndarray) -> list[np.ndarray]:
     session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
     input_name = session.get_inputs()[0].name
-    (ort_logits,) = session.run(None, {input_name: x_np})
-    return ort_logits
+    return session.run(None, {input_name: x_np})
 
 
 @pytest.mark.parametrize("batch_size", [1, 16])
@@ -50,16 +58,14 @@ def test_baseline_onnx_parity(tmp_path: Path, batch_size: int) -> None:
 
     onnx_path = export_baseline_onnx(model, output_path=tmp_path / "baseline.onnx")
 
-    # Random normalized-scale input batch
     x = torch.randn(batch_size, 1, 28, 28, dtype=torch.float32)
     with torch.inference_mode():
         pt_logits_first = model(x).numpy()
         pt_logits_second = model(x).numpy()
 
-    # Catch forgotten .eval() (active Dropout would produce non-deterministic outputs)
     np.testing.assert_array_equal(pt_logits_first, pt_logits_second)
 
-    ort_logits = _run_ort(onnx_path, x.numpy())
+    (ort_logits,) = _run_ort(onnx_path, x.numpy())
 
     assert ort_logits.shape == (batch_size, 10)
     np.testing.assert_allclose(ort_logits, pt_logits_first, atol=1e-5, rtol=1e-5)
@@ -78,7 +84,46 @@ def test_exported_web_baseline_onnx_parity() -> None:
     with torch.inference_mode():
         pt_logits = model(x).numpy()
 
-    ort_logits = _run_ort(DEFAULT_ONNX_PATH, x.numpy())
+    (ort_logits,) = _run_ort(DEFAULT_ONNX_PATH, x.numpy())
 
     assert DEFAULT_ONNX_PATH.stat().st_size < 150 * 1024, "Expected baseline.onnx < 150 KB"
     np.testing.assert_allclose(ort_logits, pt_logits, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("batch_size", [1, 49])
+def test_glassbox_multi_output_onnx_parity(tmp_path: Path, batch_size: int) -> None:
+    """Verify all 5 outputs of GlassBoxWrapper match between PyTorch and ONNX Runtime."""
+    torch.manual_seed(7)
+    backbone = HardenedCNN().eval()
+    scaler = TemperatureScaler(initial_temperature=1.35).eval()
+    ood_head = MahalanobisOOD(num_classes=10, embedding_dim=HardenedCNN.EMBEDDING_DIM).eval()
+    umap_head = ParametricUMAPHead(embedding_dim=HardenedCNN.EMBEDDING_DIM).eval()
+
+    wrapper = GlassBoxWrapper(
+        backbone=backbone,
+        scaler=scaler,
+        ood_head=ood_head,
+        umap_head=umap_head,
+        conv1_indices=[0, 3, 5, 7, 11, 14, 19, 23],
+        conv2_indices=[1, 6, 12, 18, 25, 31, 39, 47],
+    ).eval()
+
+    onnx_path = export_glassbox_onnx(wrapper, output_path=tmp_path / "hardened_glassbox.onnx")
+
+    x = torch.randn(batch_size, 1, 28, 28, dtype=torch.float32)
+    with torch.inference_mode():
+        pt_outputs = [t.numpy() for t in wrapper(x)]
+
+    ort_outputs = _run_ort(onnx_path, x.numpy())
+    expected_shapes = [
+        (batch_size, 10),
+        (batch_size, 1),
+        (batch_size, 2),
+        (batch_size, 8, 28, 28),
+        (batch_size, 8, 14, 14),
+    ]
+
+    assert len(ort_outputs) == 5
+    for pt_out, ort_out, shape in zip(pt_outputs, ort_outputs, expected_shapes):
+        assert ort_out.shape == shape
+        np.testing.assert_allclose(ort_out, pt_out, atol=1e-5, rtol=1e-5)

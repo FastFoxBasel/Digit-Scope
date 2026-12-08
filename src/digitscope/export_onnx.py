@@ -7,7 +7,7 @@ from pathlib import Path
 
 import torch
 
-from digitscope.models import BaselineCNN, load_baseline_model
+from digitscope.models import BaselineCNN, GlassBoxWrapper, load_baseline_model
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CHECKPOINT_CANDIDATES = (
@@ -15,6 +15,7 @@ DEFAULT_CHECKPOINT_CANDIDATES = (
     REPO_ROOT / "baseline.pt",
 )
 DEFAULT_ONNX_PATH = REPO_ROOT / "web" / "models" / "baseline.onnx"
+DEFAULT_GLASSBOX_ONNX_PATH = REPO_ROOT / "web" / "models" / "hardened_glassbox.onnx"
 
 
 def resolve_baseline_checkpoint(checkpoint_path: str | Path | None = None) -> Path:
@@ -33,35 +34,81 @@ def resolve_baseline_checkpoint(checkpoint_path: str | Path | None = None) -> Pa
     raise FileNotFoundError(f"No baseline checkpoint found. Searched: {searched}")
 
 
+def _run_torch_onnx_export(
+    model: torch.nn.Module,
+    dummy_input: torch.Tensor,
+    output: Path,
+    *,
+    opset_version: int,
+    input_names: list[str],
+    output_names: list[str],
+    dynamic_axes: dict[str, dict[int, str]],
+) -> Path:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    export_kwargs = {
+        "export_params": True,
+        "opset_version": opset_version,
+        "do_constant_folding": True,
+        "input_names": input_names,
+        "output_names": output_names,
+        "dynamic_axes": dynamic_axes,
+    }
+    try:
+        # Legacy TorchScript exporter guarantees a single self-contained ONNX file
+        # with inline weights (no external .data sidecar for onnxruntime-web).
+        torch.onnx.export(model, dummy_input, str(output), dynamo=False, **export_kwargs)
+    except TypeError:
+        torch.onnx.export(model, dummy_input, str(output), **export_kwargs)
+    return output
+
+
 def export_baseline_onnx(
     model: BaselineCNN,
     output_path: str | Path = DEFAULT_ONNX_PATH,
     opset_version: int = 17,
 ) -> Path:
     """Export a BaselineCNN in eval mode to a single-file ONNX graph."""
-    output = Path(output_path)
-    output.parent.mkdir(parents=True, exist_ok=True)
-
     model = model.to("cpu").eval()
     dummy_input = torch.randn(1, 1, 28, 28, dtype=torch.float32)
+    return _run_torch_onnx_export(
+        model,
+        dummy_input,
+        Path(output_path),
+        opset_version=opset_version,
+        input_names=["input"],
+        output_names=["logits"],
+        dynamic_axes={"input": {0: "batch_size"}, "logits": {0: "batch_size"}},
+    )
 
-    export_kwargs = {
-        "export_params": True,
-        "opset_version": opset_version,
-        "do_constant_folding": True,
-        "input_names": ["input"],
-        "output_names": ["logits"],
-        "dynamic_axes": {"input": {0: "batch_size"}, "logits": {0: "batch_size"}},
-    }
 
-    try:
-        # Prefer legacy TorchScript exporter for a single self-contained ONNX file
-        # with no external .data sidecar for onnxruntime-web.
-        torch.onnx.export(model, dummy_input, str(output), dynamo=False, **export_kwargs)
-    except TypeError:
-        torch.onnx.export(model, dummy_input, str(output), **export_kwargs)
+def export_glassbox_onnx(
+    wrapper: GlassBoxWrapper,
+    output_path: str | Path = DEFAULT_GLASSBOX_ONNX_PATH,
+    opset_version: int = 17,
+) -> Path:
+    """Export multi-output GlassBoxWrapper to a single self-contained ONNX graph."""
+    wrapper = wrapper.to("cpu").eval()
+    dummy_input = torch.randn(1, 1, 28, 28, dtype=torch.float32)
+    output_names = [
+        "calibrated_probs",
+        "ood_score",
+        "umap_xy",
+        "conv1_top8",
+        "conv2_top8",
+    ]
+    dynamic_axes = {"input": {0: "batch_size"}}
+    for name in output_names:
+        dynamic_axes[name] = {0: "batch_size"}
 
-    return output
+    return _run_torch_onnx_export(
+        wrapper,
+        dummy_input,
+        Path(output_path),
+        opset_version=opset_version,
+        input_names=["input"],
+        output_names=output_names,
+        dynamic_axes=dynamic_axes,
+    )
 
 
 def main() -> None:

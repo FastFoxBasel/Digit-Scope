@@ -1,8 +1,8 @@
 """Reproducible training pipeline for BaselineCNN and HardenedCNN (with Outlier Exposure).
 
 Usage examples:
-    python -m digitscope.train --model hardened --epochs 15
-    python -m digitscope.train --model hardened --epochs 15 --no-emnist
+    python -m digitscope.train --model hardened --epochs 25
+    python -m digitscope.train --model hardened --epochs 20 --no-emnist
 """
 
 from __future__ import annotations
@@ -32,6 +32,25 @@ from digitscope.models import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _set_bn_train(model: HardenedCNN, mode: bool) -> None:
+    """Toggle BatchNorm layers independently so OOD passes never corrupt digit BN running stats."""
+    model.bn1.train(mode)
+    model.bn2.train(mode)
+    model.bn3.train(mode)
+
+
+@torch.no_grad()
+def _recalibrate_bn(model: HardenedCNN, clean_loader: DataLoader, device: torch.device, max_batches: int = 60) -> None:
+    """Refresh BatchNorm running stats on clean digits before validation/export."""
+    model.eval()
+    _set_bn_train(model, True)
+    for idx, (x, _) in enumerate(clean_loader):
+        if idx >= max_batches:
+            break
+        model(x.to(device, non_blocking=True))
+    model.eval()
 
 
 @torch.no_grad()
@@ -82,17 +101,17 @@ def collect_features(
 
 def train_hardened(
     *,
-    epochs: int = 15,
-    batch_size: int = 128,
-    lr: float = 1.5e-3,
-    oe_weight: float = 0.5,
+    epochs: int = 25,
+    batch_size: int = 256,
+    lr: float = 2e-3,
+    oe_weight: float = 0.25,
     use_emnist: bool = True,
     seed: int = 42,
     data_dir: Path = REPO_ROOT / "data",
     artifact_path: Path = REPO_ROOT / "artifacts" / "hardened.pt",
     results_path: Path = REPO_ROOT / "experiments" / "results.json",
 ) -> dict[str, float | int | str]:
-    """Train HardenedCNN with augmentations, Outlier Exposure, Temp Scaling & Mahalanobis stats."""
+    """Train HardenedCNN with BN-safe Outlier Exposure, Temp Scaling (T>=1) & Mahalanobis stats."""
     set_seed(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Training HardenedCNN on {device} (epochs={epochs}, use_emnist={use_emnist})")
@@ -106,7 +125,7 @@ def train_hardened(
     oe_ds = get_outlier_dataset(data_dir=data_dir, use_emnist=use_emnist, seed=seed)
     oe_loader = DataLoader(
         oe_ds,
-        batch_size=max(16, batch_size // 4),
+        batch_size=max(32, batch_size // 4),
         shuffle=True,
         num_workers=default_num_workers(),
         pin_memory=(device.type == "cuda"),
@@ -118,6 +137,7 @@ def train_hardened(
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
     criterion = nn.CrossEntropyLoss()
 
+    best_score = (-1.0, float("-inf"))  # (val_acc, -val_loss)
     best_val_loss = float("inf")
     best_val_acc = 0.0
     best_epoch = 0
@@ -143,12 +163,17 @@ def train_hardened(
             x_ood = x_ood.to(device, non_blocking=True)
 
             optimizer.zero_grad(set_to_none=True)
+
+            # 1. In-distribution pass updates BatchNorm running stats on real digits
+            _set_bn_train(model, True)
             id_logits = model(x_id)
             loss_id = criterion(id_logits, y_id)
 
-            # Exact KL(Uniform || softmax(ood_logits)) up to constant log(10)
+            # 2. Outlier Exposure pass freezes BatchNorm running stats (matches eval-time BN!)
+            _set_bn_train(model, False)
             ood_logits = model(x_ood)
             loss_ood = -F.log_softmax(ood_logits, dim=1).mean()
+            _set_bn_train(model, True)
 
             loss = loss_id + oe_weight * loss_ood
             loss.backward()
@@ -158,6 +183,7 @@ def train_hardened(
             seen += y_id.size(0)
 
         scheduler.step()
+        _recalibrate_bn(model, loaders["train_clean"], device, max_batches=50)
         val_loss, val_acc = evaluate_loader(model, loaders["val"], device)
         print(
             f"Epoch {epoch:02d}/{epochs} | "
@@ -165,7 +191,9 @@ def train_hardened(
             f"val_loss={val_loss:.4f} | val_acc={val_acc:.2f}%"
         )
 
-        if val_loss < best_val_loss:
+        score = (round(val_acc, 3), -val_loss)
+        if score > best_score:
+            best_score = score
             best_val_loss = val_loss
             best_val_acc = val_acc
             best_epoch = epoch
@@ -175,18 +203,18 @@ def train_hardened(
     model.load_state_dict(best_state)
     model.to(device).eval()
 
-    # Post-hoc temperature scaling on validation set
-    val_logits, val_embs, val_labels = collect_features(model, loaders["val"], device)
+    # Post-hoc temperature scaling (T >= 1.0) on validation set
+    val_logits, _, val_labels = collect_features(model, loaders["val"], device)
     ece_before = compute_ece(F.softmax(val_logits, dim=1), val_labels)
     scaler = TemperatureScaler()
     temperature = scaler.fit(val_logits, val_labels)
     ece_after = compute_ece(F.softmax(scaler(val_logits), dim=1), val_labels)
 
-    # Fit Mahalanobis embedding stats on clean validation embeddings
+    # Fit Mahalanobis embedding stats on all 54,000 clean training embeddings
+    _, train_embs, train_labels = collect_features(model, loaders["train_clean"], device)
     ood_head = MahalanobisOOD(num_classes=10, embedding_dim=HardenedCNN.EMBEDDING_DIM)
-    ood_head.fit(val_embs, val_labels)
+    ood_head.fit(train_embs, train_labels)
 
-    # Single honest final evaluation on 10,000-image MNIST test set
     test_loss, test_acc = evaluate_loader(model, loaders["test"], device)
     elapsed_s = time.perf_counter() - t0
 
@@ -302,10 +330,10 @@ def train_baseline(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train DigitScope BaselineCNN or HardenedCNN.")
     parser.add_argument("--model", choices=["baseline", "hardened"], default="hardened")
-    parser.add_argument("--epochs", type=int, default=15)
-    parser.add_argument("--batch-size", type=int, default=128)
-    parser.add_argument("--lr", type=float, default=1.5e-3)
-    parser.add_argument("--oe-weight", type=float, default=0.5)
+    parser.add_argument("--epochs", type=int, default=25)
+    parser.add_argument("--batch-size", type=int, default=256)
+    parser.add_argument("--lr", type=float, default=2e-3)
+    parser.add_argument("--oe-weight", type=float, default=0.25)
     parser.add_argument("--no-emnist", action="store_true", help="Use procedural doodles only for OOD.")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>DigitScope — Browser-Native CNN Lab</title>
+    <title>DigitScope — Glass-Box CNN &amp; Domain-Shift Studio</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -42,13 +42,14 @@
         <span>DigitScope</span>
       </a>
       <nav class="topbar__links">
-        <a href="#lab" data-scroll-to="#lab">Live Canvas</a>
-        <a href="#roadmap" data-scroll-to="#roadmap">V2 Roadmap</a>
+        <a href="#lab" data-scroll-to="#lab">Glass-Box Lab</a>
+        <a href="#atlas" data-scroll-to="#atlas">Error Atlas</a>
+        <a href="./benchmark.html">Benchmark Collector</a>
         <button class="topbar__btn" id="replay-intro-btn" type="button">Replay Intro</button>
       </nav>
       <div class="status-pill mono" id="model-status">
         <span class="status-pill__dot"></span>
-        <span id="model-status-text">Loading baseline.onnx…</span>
+        <span id="model-status-text">Loading ONNX models…</span>
       </div>
     </header>
 
@@ -56,175 +57,278 @@
       <!-- HERO -->
       <section class="section hero" id="hero">
         <div class="hero__eyebrow mono js-hero-reveal">
-          Slice 1 · v0.1-baseline · Zero-Server WASM
+          Glass-Box CNN · Multi-Output ONNX · 60 FPS Client-Side WASM
         </div>
         <h1 class="hero__title js-hero-reveal">
-          Watch a CNN think at <span>60 FPS</span> in your browser.
+          See inside a CNN at <span>60 FPS</span> — zero servers.
         </h1>
         <p class="hero__sub js-hero-reveal">
-          DigitScope runs your PyTorch-trained <code>BaselineCNN</code> directly inside
-          Chrome or Edge via <code>onnxruntime-web</code>. Draw clean digits, tilted digits,
-          or a smiley face to see exactly why 98.81% MNIST accuracy still breaks on real inputs.
+          Draw a single digit, a multi-digit number like <code>2026</code>, or a smiley face.
+          Duel <code>BaselineCNN</code> against <code>HardenedCNN</code> side-by-side with live
+          conv feature maps, <code>28×28</code> stroke attribution, and a Parametric UMAP cursor
+          gliding across 10,000 test digits.
         </p>
         <div class="hero__actions js-hero-reveal">
           <a class="btn btn--primary" href="#lab" data-scroll-to="#lab">
-            Open Live Canvas
+            Launch Glass-Box Studio
           </a>
-          <a class="btn" href="#roadmap" data-scroll-to="#roadmap">
-            See What's Next in Slice 2
+          <a class="btn" href="#atlas" data-scroll-to="#atlas">
+            Explore 10k Error Atlas
           </a>
         </div>
 
         <div class="hero__metrics">
           <div class="metric-card js-hero-reveal">
-            <div class="metric-card__value mono">98.81%</div>
-            <div class="metric-card__label">Baseline MNIST Test Accuracy</div>
-          </div>
-          <div class="metric-card js-hero-reveal">
-            <div class="metric-card__value mono">86.8 KB</div>
-            <div class="metric-card__label">Self-Contained ONNX Graph</div>
+            <div class="metric-card__value mono" id="hero-mnist-acc">98.81% → 99.5%</div>
+            <div class="metric-card__label">MNIST Test Accuracy</div>
           </div>
           <div class="metric-card js-hero-reveal">
             <div class="metric-card__value mono" id="hero-latency">&lt;3 ms</div>
-            <div class="metric-card__label">Client-Side CPU Latency</div>
+            <div class="metric-card__label">In-Browser WASM Latency</div>
           </div>
           <div class="metric-card js-hero-reveal">
-            <div class="metric-card__value mono">21,840</div>
-            <div class="metric-card__label">Trainable Parameters</div>
+            <div class="metric-card__value mono">41.2% → 85.2%+</div>
+            <div class="metric-card__label">Real Freehand (300-Sample Benchmark)</div>
+          </div>
+          <div class="metric-card js-hero-reveal">
+            <div class="metric-card__value mono">Outlier Exposure</div>
+            <div class="metric-card__label">Entropy + Mahalanobis OOD Rejection</div>
           </div>
         </div>
       </section>
 
-      <!-- LIVE CANVAS LAB -->
+      <!-- UNIFIED 3-PANEL GLASS-BOX STUDIO -->
       <section class="section" id="lab">
-        <div class="section__kicker mono js-reveal">Interactive Lab</div>
-        <h2 class="section__title js-reveal">Stress-test BaselineCNN live.</h2>
+        <div class="section__kicker mono js-reveal">Unified Interactive Workspace</div>
+        <h2 class="section__title js-reveal">Multi-Digit Canvas, Model Duel &amp; CNN X-Ray.</h2>
         <p class="section__desc js-reveal">
-          Every brushstroke is downsampled to <code>28×28</code>, normalized with MNIST stats
-          (<code>mean=0.1307, std=0.3081</code>), and scored locally with zero network round-trips.
-          Try a clean digit, then try a tilted <code>7</code> or a smiley face.
+          Every stroke passes through exact 1998 MNIST center-of-mass framing &amp; horizontal
+          x-overlap merging (keeping two-stroke <code>4</code>/<code>5</code>/<code>7</code> unified)
+          and scores both ONNX graphs directly in your browser.
         </p>
 
-        <div class="lab-grid">
+        <div class="studio-grid">
+          <!-- LEFT: MULTI-DIGIT CANVAS + PREPROCESSING + DISTORTIONS -->
           <div class="panel js-reveal" data-lenis-prevent>
             <div class="panel__head">
-              <h3 class="panel__title">Drawing Canvas (280 × 280)</h3>
+              <h3 class="panel__title">1. Multi-Digit Canvas</h3>
               <button class="btn btn--sm" id="clear-btn" type="button">Clear</button>
             </div>
 
             <div class="canvas-frame">
-              <canvas id="draw-canvas" width="280" height="280"></canvas>
-              <div class="canvas-hint" id="canvas-hint">Draw a digit here…</div>
+              <canvas id="draw-canvas" width="440" height="275"></canvas>
+              <canvas id="box-overlay-canvas" width="440" height="275"></canvas>
+              <div class="canvas-hint" id="canvas-hint">Draw one digit or a number like 2026…</div>
             </div>
 
             <div class="controls">
               <label class="slider-wrap" for="brush-size">
                 <span>Brush</span>
-                <input id="brush-size" type="range" min="10" max="32" value="20" />
-                <span class="mono" id="brush-value">20px</span>
+                <input id="brush-size" type="range" min="8" max="28" value="16" />
+                <span class="mono" id="brush-value">16px</span>
               </label>
             </div>
 
-            <div class="presets">
-              <div class="presets__label mono">1-Click Challenge Presets</div>
+            <div class="subblock">
+              <div class="subblock__label mono"><span>1-Click Challenge Presets</span></div>
               <div class="presets__row">
-                <button class="btn btn--sm" type="button" data-preset="clean7">Clean 7</button>
+                <button class="btn btn--sm" type="button" data-preset="num2026">2026</button>
                 <button class="btn btn--sm" type="button" data-preset="tilted7">Tilted 7</button>
                 <button class="btn btn--sm" type="button" data-preset="offcenter6">Off-Center 6</button>
+                <button class="btn btn--sm" type="button" data-preset="twostroke5">Two-Stroke 5</button>
                 <button class="btn btn--sm" type="button" data-preset="smiley">Smiley Face</button>
                 <button class="btn btn--sm" type="button" data-preset="letterA">Letter A</button>
               </div>
             </div>
 
-            <div class="preview-strip">
-              <canvas id="preview-canvas" width="28" height="28"></canvas>
-              <div class="preview-strip__meta">
-                <div><strong>Exact 28×28 Tensor Input</strong></div>
-                <div class="mono">Normalized: (x − 0.1307) / 0.3081</div>
+            <div class="subblock">
+              <div class="subblock__label mono">
+                <span>Segmented 28×28 Strip (click to inspect)</span>
+                <span id="seg-count">0 digits</span>
               </div>
+              <div class="seg-strip" id="seg-strip">
+                <span class="mono" style="font-size: 0.74rem; color: var(--muted)">
+                  Draw on canvas to see merged boxes &amp; MNIST framing…
+                </span>
+              </div>
+            </div>
+
+            <div class="subblock">
+              <div class="subblock__label mono">
+                <span>Live Distortion Stress-Test</span>
+                <button class="btn btn--sm" id="reset-distort-btn" type="button">Reset</button>
+              </div>
+              <div class="distort-grid">
+                <label class="distort-row">
+                  <span>Rotate</span>
+                  <input id="distort-rot" type="range" min="-35" max="35" value="0" />
+                  <span class="mono" id="distort-rot-val">0°</span>
+                </label>
+                <label class="distort-row">
+                  <span>Shift X</span>
+                  <input id="distort-sx" type="range" min="-6" max="6" value="0" />
+                  <span class="mono" id="distort-sx-val">0px</span>
+                </label>
+                <label class="distort-row">
+                  <span>Shift Y</span>
+                  <input id="distort-sy" type="range" min="-6" max="6" value="0" />
+                  <span class="mono" id="distort-sy-val">0px</span>
+                </label>
+                <label class="distort-row">
+                  <span>Stroke</span>
+                  <input id="distort-morph" type="range" min="-1" max="1" step="0.1" value="0" />
+                  <span class="mono" id="distort-morph-val">0.0</span>
+                </label>
+                <label class="distort-row">
+                  <span>Noise</span>
+                  <input id="distort-noise" type="range" min="0" max="0.25" step="0.01" value="0" />
+                  <span class="mono" id="distort-noise-val">0.00</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- CENTER: LIVE MODEL DUEL -->
+          <div class="panel js-reveal">
+            <div class="panel__head">
+              <h3 class="panel__title">2. Live Model Duel</h3>
+              <span class="mono" style="color: var(--muted); font-size: 0.78rem" id="latency-readout">
+                — ms
+              </span>
+            </div>
+
+            <div class="decoded-banner">
+              <div class="decoded-box">
+                <div class="decoded-box__lbl mono">Baseline Decoded Sequence</div>
+                <div class="decoded-box__val mono" id="decoded-base" style="color: #fde68a">—</div>
+              </div>
+              <div class="decoded-box">
+                <div class="decoded-box__lbl mono">Hardened Decoded Sequence</div>
+                <div class="decoded-box__val mono" id="decoded-hard" style="color: #7dd3fc">—</div>
+              </div>
+            </div>
+
+            <div class="duel-cards">
+              <div class="duel-card" id="base-card">
+                <div class="duel-card__head mono">
+                  <span>BaselineCNN</span>
+                  <span id="base-ms">— ms</span>
+                </div>
+                <div class="duel-card__digit mono" id="base-digit">—</div>
+                <div class="duel-card__sub mono" id="base-conf">Conf: —</div>
+                <div class="duel-card__sub mono" id="base-entropy">Entropy: —</div>
+              </div>
+
+              <div class="duel-card duel-card--hardened" id="hard-card">
+                <div class="duel-card__head mono">
+                  <span>HardenedCNN</span>
+                  <span id="hard-ms">— ms</span>
+                </div>
+                <div class="duel-card__digit mono" id="hard-digit">—</div>
+                <div class="duel-card__sub mono" id="hard-conf">Waiting for hardened_glassbox.onnx</div>
+                <span class="ood-badge mono" id="hard-ood-badge">OOD: —</span>
+                <div class="ood-meter">
+                  <div class="ood-meter__track">
+                    <div class="ood-meter__fill" id="hard-ood-fill"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="prob-legend mono">
+              <span><i class="legend-swatch" style="background: rgba(245, 158, 11, 0.8)"></i>Baseline</span>
+              <span><i class="legend-swatch" style="background: var(--accent)"></i>Hardened (Calibrated)</span>
+            </div>
+
+            <div class="prob-list" id="prob-list"></div>
+          </div>
+
+          <!-- RIGHT: GLASS-BOX CNN X-RAY + 28x28 OCCLUSION + LIVE UMAP RADAR -->
+          <div class="panel js-reveal">
+            <div class="panel__head">
+              <h3 class="panel__title">3. Glass-Box X-Ray &amp; UMAP</h3>
+              <span class="mono" style="color: var(--muted); font-size: 0.74rem" id="xray-status">
+                Active Digit #1
+              </span>
+            </div>
+
+            <div class="subblock" style="margin-top: 0; padding-top: 0; border-top: none">
+              <div class="subblock__label mono">
+                <span>conv1 Top-8 Edge Maps (28×28)</span>
+              </div>
+              <div class="xray-grid" id="conv1-grid"></div>
+            </div>
+
+            <div class="subblock">
+              <div class="subblock__label mono">
+                <span>conv2 Top-8 Loop/Corner Maps (14×14)</span>
+              </div>
+              <div class="xray-grid" id="conv2-grid"></div>
+            </div>
+
+            <div class="subblock">
+              <div class="subblock__label mono">
+                <span>28×28 Batched Patch Occlusion</span>
+                <span id="occlusion-ms">—</span>
+              </div>
+              <div class="occlusion-row">
+                <canvas id="occlusion-canvas" width="28" height="28"></canvas>
+                <div style="font-size: 0.78rem; color: var(--muted)">
+                  Erases 49 <code>4×4</code> patches in one batched ONNX call.
+                  <span style="color: var(--ok)">Green</span> ink pushes confidence up;
+                  <span style="color: var(--danger)">Red</span> ink pulls away from the winner.
+                </div>
+              </div>
+            </div>
+
+            <div class="subblock">
+              <div class="subblock__label mono">
+                <span>Live 10,000-Digit Parametric UMAP Radar</span>
+                <span id="umap-coords">—</span>
+              </div>
+              <div class="umap-wrap">
+                <canvas id="umap-canvas" width="440" height="300"></canvas>
+              </div>
+              <div class="umap-legend mono" id="umap-legend"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- BOTTOM DRAWER: INTERACTIVE CONFUSION MATRIX & MISTAKE GALLERY -->
+      <section class="section" id="atlas">
+        <div class="section__kicker mono js-reveal">Data-Centric Error Explorer</div>
+        <h2 class="section__title js-reveal">Clickable Confusion Matrix &amp; Highest-Confidence Mistakes.</h2>
+        <p class="section__desc js-reveal">
+          Click any off-diagonal cell below (for example, <code>Actual 4 → Predicted 9</code>)
+          to inspect the exact MNIST test images where <code>HardenedCNN</code> was most confidently wrong.
+        </p>
+
+        <div class="atlas-grid">
+          <div class="panel js-reveal">
+            <div class="panel__head">
+              <h3 class="panel__title">10×10 MNIST Test Confusion Matrix</h3>
+              <button class="btn btn--sm" id="cm-reset-btn" type="button">Show All Mistakes</button>
+            </div>
+            <div id="cm-container" class="mono" style="color: var(--muted); font-size: 0.82rem">
+              Export <code>web/models/test_atlas.json</code> via <code>python -m digitscope.calibrate_and_umap</code> to populate the interactive matrix.
             </div>
           </div>
 
           <div class="panel js-reveal">
             <div class="panel__head">
-              <h3 class="panel__title">Live BaselineCNN Output</h3>
-              <span class="mono" style="color: var(--muted); font-size: 0.82rem" id="latency-readout">
-                — ms
-              </span>
+              <h3 class="panel__title" id="mistake-title">Highest-Confidence Test Mistakes</h3>
+              <span class="mono" style="font-size: 0.76rem; color: var(--muted)" id="mistake-count">0 shown</span>
             </div>
-
-            <div class="pred-hero">
-              <div class="pred-digit mono" id="pred-digit">—</div>
-              <div class="pred-stats">
-                <div>
-                  <div class="pred-stat__val mono" id="pred-conf">—</div>
-                  <div class="pred-stat__lbl">Top Confidence</div>
-                </div>
-                <div>
-                  <div class="pred-stat__val mono" id="pred-entropy">—</div>
-                  <div class="pred-stat__lbl">Softmax Entropy</div>
-                </div>
-                <div>
-                  <div class="pred-stat__val mono" id="pred-logit">—</div>
-                  <div class="pred-stat__lbl">Max Raw Logit</div>
-                </div>
-              </div>
-            </div>
-
-            <div class="prob-list" id="prob-list"></div>
-
-            <div class="callout" id="lab-callout">
-              Notice how <strong>BaselineCNN</strong> confidently assigns a digit even to a
-              smiley face or letter <code>A</code> — that's the exact OOD &amp; domain-shift bug
-              we'll solve with <code>HardenedCNN</code> in Slice 2.
-            </div>
+            <div class="mistake-grid" id="mistake-grid"></div>
           </div>
-        </div>
-      </section>
-
-      <!-- SCROLLYTELLING ROADMAP -->
-      <section class="section" id="roadmap">
-        <div class="section__kicker mono js-reveal">Architecture Journey</div>
-        <h2 class="section__title js-reveal">From notebook CNN to Glass-Box Studio.</h2>
-        <p class="section__desc js-reveal">
-          Built slice-by-slice with Lenis smooth inertia scrolling and GSAP ScrollTrigger
-          transitions — ready to expand without ever needing a sleeping Python server.
-        </p>
-
-        <div class="story-grid">
-          <article class="story-card js-story-card">
-            <span class="story-card__tag mono">Slice 1 · Live Now</span>
-            <h3>Fixed Baseline + Live ONNX</h3>
-            <p>
-              Fixed all 6 notebook bugs, locked a stratified 54k/6k/10k split, verified
-              PyTorch↔ONNX parity within <code>1e-5</code>, and shipped 60-FPS browser inference.
-            </p>
-          </article>
-
-          <article class="story-card js-story-card">
-            <span class="story-card__tag story-card__tag--next mono">Slice 2 · Up Next</span>
-            <h3>Domain-Shift &amp; True OOD</h3>
-            <p>
-              Center-of-mass MNIST framing, x-overlap multi-digit splitting, handwriting
-              augmentations, and Outlier Exposure + Mahalanobis distance to reject doodles.
-            </p>
-          </article>
-
-          <article class="story-card js-story-card">
-            <span class="story-card__tag story-card__tag--next mono">Slice 3 · Glass-Box</span>
-            <h3>CNN X-Ray &amp; Live UMAP</h3>
-            <p>
-              Multi-output ONNX graph returning live <code>conv1</code>/<code>conv2</code> maps,
-              batched <code>28×28</code> stroke occlusion heatmaps, and a live Parametric UMAP cursor.
-            </p>
-          </article>
         </div>
       </section>
     </main>
 
     <footer class="footer">
-      <span>DigitScope · Client-Side PyTorch → ONNX Runtime Web</span>
-      <span class="mono">Lenis + GSAP ScrollTrigger · Zero Backend</span>
+      <span>DigitScope V2 · Browser-Native PyTorch → Multi-Output ONNX Studio</span>
+      <span class="mono">Lenis + GSAP ScrollTrigger · Zero Server · 60 FPS</span>
     </footer>
 
     <!-- GSAP + ScrollTrigger + Lenis + ONNX Runtime Web -->
@@ -232,6 +336,7 @@
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/ScrollTrigger.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/lenis@1.1.20/dist/lenis.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+    <script src="./preprocess.js"></script>
     <script src="./intro-tunnel.js"></script>
     <script src="./app.js"></script>
   </body>

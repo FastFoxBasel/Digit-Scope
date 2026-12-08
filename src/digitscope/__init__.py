@@ -2,8 +2,10 @@
 
 from digitscope.models import (
     BaselineCNN,
+    GlassBoxWrapper,
     HardenedCNN,
     MahalanobisOOD,
+    ParametricUMAPHead,
     TemperatureScaler,
     compute_ece,
     load_baseline_model,
@@ -11,8 +13,10 @@ from digitscope.models import (
 
 __all__ = [
     "BaselineCNN",
+    "GlassBoxWrapper",
     "HardenedCNN",
     "MahalanobisOOD",
+    "ParametricUMAPHead",
     "TemperatureScaler",
     "compute_ece",
     "load_baseline_model",

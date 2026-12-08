@@ -56,6 +56,18 @@ def test_temperature_scaling_reduces_nll_and_ece_on_overconfident_logits() -> No
     assert after_ece < before_ece
 
 
+def test_temperature_scaler_never_sharpens_below_one() -> None:
+    """Clamping T >= 1.0 prevents TemperatureScaler from sharpening OOD non-digit logits."""
+    torch.manual_seed(1)
+    labels = torch.randint(0, 10, (200,))
+    underconfident = torch.zeros(200, 10)
+    underconfident[torch.arange(200), labels] = 0.6
+
+    scaler = TemperatureScaler()
+    fitted_t = scaler.fit(underconfident, labels)
+    assert fitted_t >= 1.0
+
+
 def test_mahalanobis_ood_ranks_far_outliers_higher_than_in_distribution() -> None:
     torch.manual_seed(42)
     dim = 64
