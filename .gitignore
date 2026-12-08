@@ -1,1 +1,17 @@
 DIGIT_CLASSIFIER_PROJECT_PLAN_V2.md
+
+# Virtual environments
+.venv/
+venv/
+
+# Datasets
+data/
+
+# Python / tooling caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+*.egg-info/
+
