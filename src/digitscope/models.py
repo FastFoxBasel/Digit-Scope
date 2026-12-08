@@ -1,4 +1,4 @@
-"""PyTorch model definitions for DigitScope."""
+"""PyTorch model definitions, temperature calibration, and Mahalanobis OOD for DigitScope."""
 
 from __future__ import annotations
 
@@ -31,6 +31,170 @@ class BaselineCNN(nn.Module):
         x = F.dropout(x, training=self.training)
         x = self.fc2(x)
         return x
+
+
+class HardenedCNN(nn.Module):
+    """Resolution-preserving CNN with BatchNorm and 64-dim embedding for OOD & Glass-Box X-Ray.
+
+    Architecture:
+    - conv1: 1 -> 24 (3x3, pad=1) + BN + ReLU -> [B, 24, 28, 28] (crisp edge maps)
+    - conv2: 24 -> 24 (3x3, pad=1) + BN + ReLU + MaxPool(2) -> [B, 24, 14, 14]
+    - conv3: 24 -> 48 (3x3, pad=1) + BN + ReLU -> [B, 48, 14, 14] (crisp loop/corner maps)
+    - MaxPool(2) -> [B, 48, 7, 7] -> Flatten -> Linear(2352, 64) + ReLU + Dropout(0.25)
+    - Linear(64, 10) -> raw class logits
+    """
+
+    EMBEDDING_DIM = 64
+
+    def __init__(self, dropout: float = 0.25) -> None:
+        super().__init__()
+        self.conv1 = nn.Conv2d(1, 24, kernel_size=3, padding=1)
+        self.bn1 = nn.BatchNorm2d(24)
+
+        self.conv2 = nn.Conv2d(24, 24, kernel_size=3, padding=1)
+        self.bn2 = nn.BatchNorm2d(24)
+
+        self.conv3 = nn.Conv2d(24, 48, kernel_size=3, padding=1)
+        self.bn3 = nn.BatchNorm2d(48)
+
+        self.fc1 = nn.Linear(48 * 7 * 7, self.EMBEDDING_DIM)
+        self.drop = nn.Dropout(p=dropout)
+        self.fc2 = nn.Linear(self.EMBEDDING_DIM, 10)
+
+    def forward_features(
+        self, x: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return ``(logits, embedding, conv1_map_28x28, conv3_map_14x14)``."""
+        c1 = F.relu(self.bn1(self.conv1(x)))            # [B, 24, 28, 28]
+        c2 = F.max_pool2d(F.relu(self.bn2(self.conv2(c1))), 2)  # [B, 24, 14, 14]
+        c3 = F.relu(self.bn3(self.conv3(c2)))           # [B, 48, 14, 14]
+        pooled = F.max_pool2d(c3, 2)                    # [B, 48, 7, 7]
+        flat = pooled.reshape(x.size(0), -1)
+        emb = F.relu(self.fc1(flat))                    # [B, 64]
+        logits = self.fc2(self.drop(emb))               # [B, 10]
+        return logits, emb, c1, c3
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        logits, _, _, _ = self.forward_features(x)
+        return logits
+
+
+class TemperatureScaler(nn.Module):
+    """Post-hoc temperature scaling scalar ``T > 0`` fitted on validation logits."""
+
+    def __init__(self, initial_temperature: float = 1.0) -> None:
+        super().__init__()
+        self.log_temperature = nn.Parameter(
+            torch.tensor(float(initial_temperature)).log()
+        )
+
+    @property
+    def temperature(self) -> torch.Tensor:
+        return self.log_temperature.exp().clamp(min=0.05, max=20.0)
+
+    def forward(self, logits: torch.Tensor) -> torch.Tensor:
+        return logits / self.temperature
+
+    def fit(self, val_logits: torch.Tensor, val_labels: torch.Tensor) -> float:
+        """Fit temperature ``T`` via LBFGS minimizing negative log-likelihood."""
+        logits = val_logits.detach().float()
+        labels = val_labels.detach().long()
+        nll = nn.CrossEntropyLoss()
+
+        optimizer = torch.optim.LBFGS([self.log_temperature], lr=0.1, max_iter=50)
+
+        def closure() -> torch.Tensor:
+            optimizer.zero_grad()
+            loss = nll(self.forward(logits), labels)
+            loss.backward()
+            return loss
+
+        optimizer.step(closure)
+        return float(self.temperature.item())
+
+
+class MahalanobisOOD(nn.Module):
+    """Class-conditional Mahalanobis distance in 64-dim embedding space (ONNX-friendly)."""
+
+    def __init__(self, num_classes: int = 10, embedding_dim: int = 64) -> None:
+        super().__init__()
+        self.register_buffer("class_means", torch.zeros(num_classes, embedding_dim))
+        self.register_buffer("precision", torch.eye(embedding_dim))
+        self.register_buffer("maha_mean", torch.tensor(0.0))
+        self.register_buffer("maha_std", torch.tensor(1.0))
+
+    @torch.no_grad()
+    def fit(
+        self,
+        embeddings: torch.Tensor,
+        labels: torch.Tensor,
+        shrinkage: float = 1e-2,
+    ) -> None:
+        """Estimate per-class means and shared regularized inverse covariance."""
+        emb = embeddings.detach().float()
+        y = labels.detach().long()
+        num_classes, dim = self.class_means.shape
+
+        means = torch.zeros_like(self.class_means)
+        centered_parts = []
+        for c in range(num_classes):
+            mask = y == c
+            if mask.any():
+                mu = emb[mask].mean(dim=0)
+                means[c] = mu
+                centered_parts.append(emb[mask] - mu)
+
+        centered = torch.cat(centered_parts, dim=0)
+        cov = (centered.T @ centered) / max(1, centered.size(0) - 1)
+        # Shrinkage toward scaled identity guarantees invertibility & numerical stability
+        diag_scale = float(torch.trace(cov).item() / dim) if dim > 0 else 1.0
+        reg_cov = (1.0 - shrinkage) * cov + shrinkage * max(diag_scale, 1e-4) * torch.eye(
+            dim, device=cov.device, dtype=cov.dtype
+        )
+        precision = torch.linalg.pinv(reg_cov)
+
+        self.class_means.copy_(means)
+        self.precision.copy_(precision)
+
+        # Record in-distribution distance stats for clean z-score scaling
+        dists = self.min_distance(emb)
+        self.maha_mean.copy_(dists.mean())
+        self.maha_std.copy_(dists.std().clamp(min=1e-4))
+
+    def min_distance(self, embeddings: torch.Tensor) -> torch.Tensor:
+        """Minimum Mahalanobis distance ``min_c sqrt((e - mu_c)^T Sigma^-1 (e - mu_c))``."""
+        # diff: [B, C, D]
+        diff = embeddings.unsqueeze(1) - self.class_means.unsqueeze(0)
+        proj = torch.matmul(diff, self.precision)
+        sq_dist = (proj * diff).sum(dim=-1).clamp(min=0.0)
+        return torch.sqrt(sq_dist + 1e-8).min(dim=1).values
+
+    def forward(self, embeddings: torch.Tensor, calibrated_probs: torch.Tensor) -> torch.Tensor:
+        """Combined OOD score combining normalized softmax entropy and Mahalanobis distance."""
+        entropy = -(calibrated_probs * torch.log(calibrated_probs.clamp(min=1e-7))).sum(dim=1)
+        norm_entropy = entropy / float(torch.log(torch.tensor(10.0)).item())  # [0, 1]
+        maha = self.min_distance(embeddings)
+        maha_z = ((maha - self.maha_mean) / self.maha_std).clamp(min=0.0)
+        # Blend: 0.5 * normalized entropy + 0.5 * sigmoid-squashed Mahalanobis z-score
+        maha_prob = torch.sigmoid(0.65 * (maha_z - 2.0))
+        return (0.5 * norm_entropy + 0.5 * maha_prob).unsqueeze(1)
+
+
+def compute_ece(probs: torch.Tensor, labels: torch.Tensor, n_bins: int = 15) -> float:
+    """Expected Calibration Error (ECE) over ``n_bins`` confidence buckets."""
+    confidences, predictions = probs.max(dim=1)
+    accuracies = predictions.eq(labels).float()
+    bin_edges = torch.linspace(0.0, 1.0, n_bins + 1, device=probs.device)
+    ece = torch.tensor(0.0, device=probs.device)
+    n = probs.size(0)
+
+    for i in range(n_bins):
+        lo, hi = bin_edges[i], bin_edges[i + 1]
+        in_bin = (confidences > lo) & (confidences <= hi) if i > 0 else (confidences >= lo) & (confidences <= hi)
+        count = in_bin.sum().item()
+        if count > 0:
+            ece += (count / n) * torch.abs(accuracies[in_bin].mean() - confidences[in_bin].mean())
+    return float(ece.item())
 
 
 def load_baseline_model(

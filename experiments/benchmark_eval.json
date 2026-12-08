@@ -1,0 +1,20 @@
+[
+  {
+    "model": "BaselineCNN",
+    "mnist_test_acc": 98.81,
+    "mnist_test_ece": 0.0033,
+    "freehand_raw_acc": 41.2,
+    "freehand_framed_acc": 85.2,
+    "freehand_ece": 0.0869,
+    "per_style_acc": {
+      "Natural & comfortable": 92.0,
+      "Tilted / slanted left or right": 70.0,
+      "Off-center (near a corner or edge)": 90.0,
+      "Fast, slightly messy handwriting": 84.0,
+      "Alternate style or thinner/thicker stroke": 90.0
+    },
+    "ood_auroc": 0.7844,
+    "ood_false_conf_80_pct": 50.0,
+    "ood_mean_max_conf_pct": 77.4
+  }
+]

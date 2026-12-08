@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DigitScope — Real-World Freehand Benchmark Collector</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+    <style>
+      .bench-wrap {
+        width: min(880px, calc(100% - 32px));
+        margin: 0 auto;
+        padding: 36px 0 64px;
+      }
+      .bench-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-bottom: 18px;
+      }
+      .size-bar {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 16px;
+      }
+      .size-pill {
+        padding: 6px 12px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: rgba(255, 255, 255, 0.04);
+        color: var(--muted);
+        font-size: 0.8rem;
+        cursor: pointer;
+      }
+      .size-pill.is-active {
+        border-color: var(--accent);
+        background: rgba(56, 189, 248, 0.16);
+        color: #e0f2fe;
+        font-weight: 600;
+      }
+      .prompt-card {
+        padding: 18px 22px;
+        border-radius: 16px;
+        background: rgba(56, 189, 248, 0.1);
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        margin-bottom: 20px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 16px;
+      }
+      .prompt-card.is-ood {
+        background: rgba(245, 158, 11, 0.1);
+        border-color: rgba(245, 158, 11, 0.4);
+      }
+      .prompt-target {
+        font-size: 1.75rem;
+        font-weight: 700;
+        color: #f8fafc;
+      }
+      .prompt-style {
+        margin-top: 4px;
+        font-size: 0.86rem;
+        color: #bae6fd;
+      }
+      .prompt-card.is-ood .prompt-style {
+        color: #fde68a;
+      }
+      .bench-grid {
+        display: grid;
+        grid-template-columns: 330px 1fr;
+        gap: 22px;
+        align-items: start;
+      }
+      .progress-track {
+        height: 8px;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.16);
+        overflow: hidden;
+        margin-bottom: 16px;
+      }
+      .progress-fill {
+        height: 100%;
+        width: 0%;
+        background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--ok));
+        transition: width 0.2s ease;
+      }
+      .preview-pair {
+        display: flex;
+        gap: 18px;
+        align-items: center;
+        margin-bottom: 16px;
+      }
+      .preview-box {
+        text-align: center;
+        font-size: 0.72rem;
+        color: var(--muted);
+      }
+      .preview-box canvas {
+        display: block;
+        width: 76px;
+        height: 76px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: #000;
+        image-rendering: pixelated;
+        margin-bottom: 6px;
+      }
+      @media (max-width: 740px) {
+        .bench-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="bench-wrap">
+      <div class="bench-head">
+        <div>
+          <div class="section__kicker mono">Slice 2 · Held-Out Real Benchmark</div>
+          <h1 style="margin: 0; font-size: 1.9rem">Real Freehand Benchmark Collector</h1>
+        </div>
+        <a class="btn btn--sm" href="./index.html">← Back to DigitScope</a>
+      </div>
+
+      <div class="size-bar">
+        <span class="mono" style="font-size: 0.78rem; color: var(--muted)">Target Size:</span>
+        <button class="size-pill mono" data-target="200" type="button">200 (160 digits + 40 OOD)</button>
+        <button class="size-pill mono is-active" data-target="300" type="button">300 (250 digits + 50 OOD)</button>
+        <button class="size-pill mono" data-target="500" type="button">500 (400 digits + 100 OOD)</button>
+        <span class="mono" style="font-size: 0.74rem; color: var(--ok); margin-left: auto" id="autosave-status">
+          Auto-saved locally
+        </span>
+      </div>
+
+      <div class="progress-track">
+        <div class="progress-fill" id="bench-progress"></div>
+      </div>
+
+      <div class="prompt-card" id="prompt-card">
+        <div>
+          <div class="mono" style="font-size: 0.78rem; color: #bae6fd" id="prompt-meta">
+            Sample 1 / 300
+          </div>
+          <div class="prompt-target" id="prompt-label">Draw: Digit 0</div>
+          <div class="prompt-style" id="prompt-style">Style: Natural / comfortable</div>
+        </div>
+        <div style="text-align: right">
+          <div class="mono" style="font-size: 1.1rem; font-weight: 700" id="saved-count">0 / 300</div>
+          <div class="mono" style="font-size: 0.72rem; color: var(--muted)" id="split-counts">
+            0 digits · 0 OOD
+          </div>
+        </div>
+      </div>
+
+      <div class="bench-grid">
+        <div class="panel">
+          <div class="canvas-frame">
+            <canvas id="bench-canvas" width="280" height="280"></canvas>
+          </div>
+          <div class="controls" style="margin-top: 12px">
+            <label class="slider-wrap" for="bench-brush">
+              <span>Brush</span>
+              <input id="bench-brush" type="range" min="10" max="28" value="18" />
+              <span class="mono" id="bench-brush-val">18px</span>
+            </label>
+          </div>
+          <div class="controls" style="margin-top: 12px">
+            <button class="btn btn--sm" id="bench-clear" type="button">Clear (C)</button>
+            <button class="btn btn--sm" id="bench-undo" type="button">Undo</button>
+            <button class="btn btn--primary btn--sm" id="bench-save" type="button">
+              Save &amp; Next (Enter)
+            </button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h3 class="panel__title" style="margin-bottom: 12px">
+            Saved Views (Ablation-Ready)
+          </h3>
+          <div class="preview-pair">
+            <div class="preview-box mono">
+              <canvas id="bench-raw" width="28" height="28"></canvas>
+              Raw 28×28
+            </div>
+            <div class="preview-box mono">
+              <canvas id="bench-preview" width="28" height="28"></canvas>
+              MNIST Framed
+            </div>
+            <div style="font-size: 0.82rem; color: var(--muted)">
+              Saving <strong>both</strong> views lets us measure how much accuracy came from
+              center-of-mass framing vs. <code>HardenedCNN</code> itself. Progress auto-saves in
+              your browser so you can take breaks anytime.
+            </div>
+          </div>
+
+          <div style="display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px">
+            <button class="btn btn--primary" id="bench-download" type="button" disabled>
+              Download benchmark.json
+            </button>
+            <button class="btn btn--sm" id="bench-reset" type="button" style="color: var(--danger)">
+              Reset All
+            </button>
+          </div>
+          <p class="mono" style="font-size: 0.75rem; color: var(--muted); margin-top: 14px">
+            Place the downloaded file in <code>data/benchmark.json</code> (never train on it!).
+            Shortcuts: <code>Enter</code> = Save &amp; Next · <code>C</code> = Clear.
+          </p>
+        </div>
+      </div>
+    </main>
+
+    <script src="./preprocess.js"></script>
+    <script>
+      const STORAGE_KEY = "digitscope_benchmark_v2";
+
+      const STYLE_CUES = [
+        "Natural & comfortable",
+        "Tilted / slanted left or right",
+        "Off-center (near a corner or edge)",
+        "Fast, slightly messy handwriting",
+        "Alternate style or thinner/thicker stroke",
+      ];
+
+      const OOD_POOL = [
+        "Letter A", "Letter B", "Letter C", "Letter D", "Letter E",
+        "Letter F", "Letter G", "Letter H", "Letter J", "Letter K",
+        "Letter M", "Letter N", "Letter P", "Letter Q", "Letter R",
+        "Letter S", "Letter T", "Letter U", "Letter V", "Letter W",
+        "Letter X", "Letter Y", "Letter Z", "Lowercase a", "Lowercase e",
+        "Lowercase g", "Lowercase m", "Lowercase r", "Lowercase s", "Lowercase w",
+        "Smiley Face", "Tilted Smiley Face", "Sad Face", "Winking Face", "Star (5-point)",
+        "Heart", "House", "Arrow (→)", "Arrow (↑)", "Checkmark (✓)",
+        "Plus Sign (+)", "Multiply (×)", "Equals (=)", "Hash (#)", "Question Mark (?)",
+        "Triangle", "Square", "Diamond", "Spiral", "Zigzag / Wave",
+        "Crosshair", "Sun / Burst", "Tree", "Flower", "Lightning Bolt",
+        "Infinity (∞)", "Clock / Circle+Hands", "Stick Figure", "Random Scribble", "Messy Loop Scribble",
+      ];
+
+      const PRESET_CONFIGS = {
+        200: { roundsPerDigit: 16, oodCount: 40 },
+        300: { roundsPerDigit: 25, oodCount: 50 },
+        500: { roundsPerDigit: 40, oodCount: 100 },
+      };
+
+      function buildQueue(targetTotal) {
+        const cfg = PRESET_CONFIGS[targetTotal] || PRESET_CONFIGS[300];
+        const queue = [];
+        for (let r = 0; r < cfg.roundsPerDigit; r++) {
+          const style = STYLE_CUES[Math.floor((r / cfg.roundsPerDigit) * STYLE_CUES.length)];
+          for (let d = 0; d < 10; d++) {
+            queue.push({
+              is_ood: false,
+              label: d,
+              style,
+              prompt: `Draw: Digit ${d}`,
+              roundLabel: `Round ${r + 1}/${cfg.roundsPerDigit}`,
+            });
+          }
+        }
+        for (let i = 0; i < cfg.oodCount; i++) {
+          const name = OOD_POOL[i % OOD_POOL.length];
+          queue.push({
+            is_ood: true,
+            label: -1,
+            style: "Non-digit trap — should be rejected as OOD",
+            prompt: `Draw: ${name}`,
+            roundLabel: `Trap ${i + 1}/${cfg.oodCount}`,
+          });
+        }
+        return queue;
+      }
+
+      const canvas = document.getElementById("bench-canvas");
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      const rawPreview = document.getElementById("bench-raw");
+      const rawCtx = rawPreview.getContext("2d", { willReadFrequently: true });
+      const preview = document.getElementById("bench-preview");
+      const pCtx = preview.getContext("2d");
+
+      const promptCard = document.getElementById("prompt-card");
+      const promptMeta = document.getElementById("prompt-meta");
+      const promptLabel = document.getElementById("prompt-label");
+      const promptStyle = document.getElementById("prompt-style");
+      const savedCount = document.getElementById("saved-count");
+      const splitCounts = document.getElementById("split-counts");
+      const progressFill = document.getElementById("bench-progress");
+      const downloadBtn = document.getElementById("bench-download");
+      const brushSlider = document.getElementById("bench-brush");
+      const brushVal = document.getElementById("bench-brush-val");
+      const autosaveStatus = document.getElementById("autosave-status");
+
+      let targetTotal = 300;
+      let samples = [];
+      let queue = buildQueue(targetTotal);
+
+      // Restore auto-saved progress if present
+      try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+        if (saved && Array.isArray(saved.samples)) {
+          targetTotal = PRESET_CONFIGS[saved.targetTotal] ? saved.targetTotal : 300;
+          samples = saved.samples;
+          queue = buildQueue(targetTotal);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+
+      function persist() {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({ targetTotal, samples }));
+          autosaveStatus.textContent = `Auto-saved (${samples.length})`;
+        } catch {
+          autosaveStatus.textContent = "Download JSON to save";
+        }
+      }
+
+      let drawing = false;
+      let hasInk = false;
+      let lastPt = null;
+
+      function clearPad() {
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        rawCtx.fillStyle = "#000";
+        rawCtx.fillRect(0, 0, 28, 28);
+        pCtx.fillStyle = "#000";
+        pCtx.fillRect(0, 0, 28, 28);
+        hasInk = false;
+      }
+
+      function updateUI() {
+        document.querySelectorAll(".size-pill").forEach((pill) => {
+          pill.classList.toggle("is-active", Number(pill.dataset.target) === targetTotal);
+        });
+
+        const idx = samples.length;
+        const digitCount = samples.filter((s) => !s.is_ood).length;
+        const oodCount = idx - digitCount;
+
+        progressFill.style.width = `${Math.min(100, (idx / queue.length) * 100).toFixed(1)}%`;
+        savedCount.textContent = `${idx} / ${queue.length}`;
+        splitCounts.textContent = `${digitCount} digits · ${oodCount} OOD`;
+        downloadBtn.disabled = idx === 0;
+        downloadBtn.textContent = `Download benchmark_${idx}.json`;
+
+        if (idx >= queue.length) {
+          promptCard.classList.remove("is-ood");
+          promptMeta.textContent = `Complete! All ${queue.length} samples recorded.`;
+          promptLabel.textContent = `Ready to download benchmark_${idx}.json`;
+          promptStyle.textContent = "Click Download or switch to a larger target above to keep adding!";
+          return;
+        }
+        const item = queue[idx];
+        promptCard.classList.toggle("is-ood", item.is_ood);
+        promptMeta.textContent = `Sample ${idx + 1} / ${queue.length} · ${item.roundLabel}`;
+        promptLabel.textContent = item.prompt;
+        promptStyle.textContent = `Style: ${item.style}`;
+      }
+
+      function extractCanvasGray() {
+        const raw = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        const gray = new Float32Array(canvas.width * canvas.height);
+        for (let i = 0; i < gray.length; i++) gray[i] = raw[i * 4] / 255.0;
+        return gray;
+      }
+
+      function renderPreviews() {
+        if (!hasInk) return null;
+
+        // 1. Raw un-centered 28x28 downsample (for Baseline ablation)
+        rawCtx.fillStyle = "#000";
+        rawCtx.fillRect(0, 0, 28, 28);
+        rawCtx.imageSmoothingEnabled = true;
+        rawCtx.imageSmoothingQuality = "high";
+        rawCtx.drawImage(canvas, 0, 0, 28, 28);
+        const rawBytes = rawCtx.getImageData(0, 0, 28, 28).data;
+        const rawArr = [];
+        for (let i = 0; i < 28 * 28; i++) {
+          rawArr.push(Number((rawBytes[i * 4] / 255.0).toFixed(4)));
+        }
+
+        // 2. MNIST-framed 28x28 (center-of-mass framing on full drawn glyph)
+        const gray = extractCanvasGray();
+        const segs = window.DigitScopePreprocess.segmentAndPreprocess(
+          gray,
+          canvas.height,
+          canvas.width,
+          { autoInvert: false }
+        );
+        if (segs.length === 0) return null;
+
+        const framed =
+          segs.length === 1
+            ? segs[0].image28x28
+            : (() => {
+                let x0 = Infinity, y0 = Infinity, x1 = 0, y1 = 0;
+                segs.forEach(({ box }) => {
+                  x0 = Math.min(x0, box.x0);
+                  y0 = Math.min(y0, box.y0);
+                  x1 = Math.max(x1, box.x1);
+                  y1 = Math.max(y1, box.y1);
+                });
+                const ch = y1 - y0, cw = x1 - x0;
+                const crop = new Float32Array(ch * cw);
+                for (let y = 0; y < ch; y++) {
+                  for (let x = 0; x < cw; x++) {
+                    crop[y * cw + x] = gray[(y0 + y) * canvas.width + (x0 + x)];
+                  }
+                }
+                return window.DigitScopePreprocess.frameDigitMnist(crop, ch, cw).image28x28;
+              })();
+
+        const imgData = pCtx.createImageData(28, 28);
+        for (let i = 0; i < 28 * 28; i++) {
+          const v = Math.round(framed[i] * 255);
+          imgData.data[i * 4] = v;
+          imgData.data[i * 4 + 1] = v;
+          imgData.data[i * 4 + 2] = v;
+          imgData.data[i * 4 + 3] = 255;
+        }
+        pCtx.putImageData(imgData, 0, 0);
+
+        return {
+          raw_28x28: rawArr,
+          image_28x28: Array.from(framed, (v) => Number(v.toFixed(4))),
+        };
+      }
+
+      function getPt(e) {
+        const r = canvas.getBoundingClientRect();
+        return {
+          x: ((e.clientX - r.left) / r.width) * canvas.width,
+          y: ((e.clientY - r.top) / r.height) * canvas.height,
+        };
+      }
+
+      function stroke(a, b) {
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = Number(brushSlider.value);
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+
+      canvas.addEventListener("pointerdown", (e) => {
+        canvas.setPointerCapture(e.pointerId);
+        drawing = true;
+        hasInk = true;
+        lastPt = getPt(e);
+        stroke(lastPt, { x: lastPt.x + 0.01, y: lastPt.y + 0.01 });
+      });
+
+      canvas.addEventListener("pointermove", (e) => {
+        if (!drawing) return;
+        const pt = getPt(e);
+        stroke(lastPt, pt);
+        lastPt = pt;
+      });
+
+      function finishStroke() {
+        if (!drawing) return;
+        drawing = false;
+        lastPt = null;
+        renderPreviews();
+      }
+      canvas.addEventListener("pointerup", finishStroke);
+      canvas.addEventListener("pointercancel", finishStroke);
+
+      function saveCurrent() {
+        if (samples.length >= queue.length || !hasInk) return;
+        const views = renderPreviews();
+        if (!views) return;
+        const item = queue[samples.length];
+        samples.push({
+          label: item.label,
+          is_ood: item.is_ood,
+          style: item.style,
+          prompt: item.prompt,
+          raw_28x28: views.raw_28x28,
+          image_28x28: views.image_28x28,
+        });
+        persist();
+        clearPad();
+        updateUI();
+      }
+
+      document.querySelectorAll(".size-pill").forEach((pill) => {
+        pill.addEventListener("click", () => {
+          targetTotal = Number(pill.dataset.target);
+          queue = buildQueue(targetTotal);
+          persist();
+          updateUI();
+        });
+      });
+
+      brushSlider.addEventListener("input", () => {
+        brushVal.textContent = `${brushSlider.value}px`;
+      });
+
+      document.getElementById("bench-clear").addEventListener("click", clearPad);
+      document.getElementById("bench-save").addEventListener("click", saveCurrent);
+      document.getElementById("bench-undo").addEventListener("click", () => {
+        if (samples.length > 0) {
+          samples.pop();
+          persist();
+          clearPad();
+          updateUI();
+        }
+      });
+      document.getElementById("bench-reset").addEventListener("click", () => {
+        if (samples.length === 0 || confirm(`Clear all ${samples.length} recorded samples?`)) {
+          samples = [];
+          localStorage.removeItem(STORAGE_KEY);
+          clearPad();
+          updateUI();
+        }
+      });
+      downloadBtn.addEventListener("click", () => {
+        const blob = new Blob([JSON.stringify({ version: 2, target_total: targetTotal, samples })], {
+          type: "application/json",
+        });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `benchmark_${samples.length}.json`;
+        a.click();
+      });
+
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") saveCurrent();
+        else if (e.key.toLowerCase() === "c") clearPad();
+      });
+
+      clearPad();
+      updateUI();
+    </script>
+  </body>
+</html>
