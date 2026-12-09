@@ -17,6 +17,10 @@ const PLAY_ICON_HTML =
   '<svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4" /></svg><span>Play all</span>';
 const PAUSE_ICON_HTML =
   '<svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="4" height="16" /><rect x="14" y="4" width="4" height="16" /></svg><span>Pause</span>';
+const EXPAND_NN_ICON_HTML =
+  '<svg class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9" /><polyline points="9 21 3 21 3 15" /><line x1="21" y1="3" x2="14" y2="10" /><line x1="3" y1="21" x2="10" y2="14" /></svg><span>Full screen</span>';
+const COLLAPSE_NN_ICON_HTML =
+  '<svg class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20" /><polyline points="20 10 14 10 14 4" /><line x1="14" y1="10" x2="21" y2="3" /><line x1="3" y1="21" x2="10" y2="14" /></svg><span>Exit</span><kbd class="kbd">Esc</kbd>';
 
 const DIGIT_COLORS = [
   "#38bdf8", // 0 sky
@@ -87,6 +91,7 @@ function initSmoothScrollAndAnimations() {
       opacity: 0,
       duration: 0.42,
       ease: "power2.out",
+      clearProps: "transform",
       scrollTrigger: { trigger: el, start: "top 92%", once: true },
     });
   });
@@ -154,7 +159,9 @@ function buildXrayCanvases(containerId, size) {
 const conv1Canvases = buildXrayCanvases("conv1-grid", 28);
 const conv2Canvases = buildXrayCanvases("conv2-grid", 14);
 const conv3Canvases = buildXrayCanvases("conv3-grid", 14);
+const nnGraphWrap = document.getElementById("nn-graph-wrap");
 const nnGraphCanvas = document.getElementById("nn-graph-canvas");
+const nnFullscreenBtn = document.getElementById("nn-fullscreen-btn");
 const nnGraph = XRAY && nnGraphCanvas ? new XRAY.NetworkGraphView(nnGraphCanvas) : null;
 
 const umapLegendEl = document.getElementById("umap-legend");
@@ -1585,6 +1592,82 @@ if (xrayPlayBtn) {
       const nextIdx = (activeDigitIdx + 1) % lastBatchResult.processed.length;
       selectActiveDigit(nextIdx, true);
     }, 1350);
+  });
+}
+
+// Neural network simulator full screen toggle (native Fullscreen API + CSS viewport fallback)
+if (nnGraphWrap && nnFullscreenBtn && nnGraph) {
+  let cssFallbackFullscreen = false;
+
+  const isNnFullscreen = () =>
+    document.fullscreenElement === nnGraphWrap || cssFallbackFullscreen;
+
+  const syncNnFullscreenState = () => {
+    const active = isNnFullscreen();
+    nnGraphWrap.classList.toggle("is-fullscreen", cssFallbackFullscreen);
+    document.body.classList.toggle("nn-fullscreen-open", active);
+    nnFullscreenBtn.innerHTML = active ? COLLAPSE_NN_ICON_HTML : EXPAND_NN_ICON_HTML;
+    nnFullscreenBtn.setAttribute(
+      "aria-label",
+      active ? "Exit full screen neural network view" : "Open full screen neural network view"
+    );
+    nnGraph.setExpanded(active);
+
+    if (lenisInstance) {
+      if (active) {
+        lenisInstance.stop();
+      } else if (!document.body.classList.contains("intro-active")) {
+        lenisInstance.start();
+      }
+    }
+  };
+
+  const enterNnFullscreen = async () => {
+    if (typeof nnGraphWrap.requestFullscreen === "function") {
+      try {
+        await nnGraphWrap.requestFullscreen();
+        cssFallbackFullscreen = false;
+        syncNnFullscreenState();
+        return;
+      } catch {
+        // Fallback to CSS fixed full-viewport mode when native fullscreen is blocked
+      }
+    }
+    cssFallbackFullscreen = true;
+    syncNnFullscreenState();
+  };
+
+  const exitNnFullscreen = async () => {
+    if (document.fullscreenElement === nnGraphWrap && typeof document.exitFullscreen === "function") {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        // Handled below
+      }
+    }
+    cssFallbackFullscreen = false;
+    syncNnFullscreenState();
+  };
+
+  nnFullscreenBtn.addEventListener("click", () => {
+    if (isNnFullscreen()) {
+      exitNnFullscreen();
+    } else {
+      enterNnFullscreen();
+    }
+  });
+
+  document.addEventListener("fullscreenchange", () => {
+    if (document.fullscreenElement !== nnGraphWrap && cssFallbackFullscreen) {
+      return;
+    }
+    syncNnFullscreenState();
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && cssFallbackFullscreen) {
+      exitNnFullscreen();
+    }
   });
 }
 

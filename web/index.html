@@ -10,7 +10,7 @@
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="./styles.css?v=unslop1" />
+    <link rel="stylesheet" href="./styles.css?v=unslop3" />
   </head>
   <body class="intro-active">
     <!-- 3-Second MNIST Paper-Tube Free-Fall Intro (animation preserved, HUD simplified) -->
@@ -332,8 +332,23 @@
                   </div>
                 </div>
 
-                <div class="nn-graph-wrap">
+                <div class="nn-graph-wrap" id="nn-graph-wrap">
                   <canvas id="nn-graph-canvas"></canvas>
+                  <button
+                    class="nn-fullscreen-btn"
+                    id="nn-fullscreen-btn"
+                    type="button"
+                    aria-label="Open full screen neural network view"
+                    title="View full network (all Conv1, Conv2, Conv3, FC1, Output neurons)"
+                  >
+                    <svg class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="15 3 21 3 21 9" />
+                      <polyline points="9 21 3 21 3 15" />
+                      <line x1="21" y1="3" x2="14" y2="10" />
+                      <line x1="3" y1="21" x2="10" y2="14" />
+                    </svg>
+                    <span>Full screen</span>
+                  </button>
                 </div>
               </div>
 
@@ -465,8 +480,8 @@
     <script src="https://cdn.jsdelivr.net/npm/lenis@1.1.20/dist/lenis.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
     <script src="./preprocess.js?v=unslop1"></script>
-    <script src="./xray-network.js?v=unslop1"></script>
+    <script src="./xray-network.js?v=unslop3"></script>
     <script src="./intro-tunnel.js?v=unslop1"></script>
-    <script src="./app.js?v=unslop2"></script>
+    <script src="./app.js?v=unslop3"></script>
   </body>
 </html>

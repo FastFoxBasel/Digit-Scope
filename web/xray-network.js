@@ -185,6 +185,7 @@
       this.canvas = canvas;
       this.ctx = canvas.getContext("2d");
       this.state = null;
+      this.isExpanded = false;
       this.hoverNode = null;
       this.nodesByLayer = [];
       this.ellipsisPoints = [];
@@ -201,23 +202,37 @@
       this.state = nextState;
     }
 
+    setExpanded(expanded) {
+      const next = Boolean(expanded);
+      if (this.isExpanded === next) return;
+      this.isExpanded = next;
+      this.hoverNode = null;
+      this.canvas.style.cursor = "default";
+      this.draw();
+    }
+
     _bindHover() {
       this.canvas.addEventListener("pointermove", (e) => {
         const rect = this.canvas.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
         const mx = ((e.clientX - rect.left) / rect.width) * this.canvas.width;
         const my = ((e.clientY - rect.top) / rect.height) * this.canvas.height;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
         let found = null;
+        let bestDistSq = Infinity;
+
         for (let l = 0; l < this.nodesByLayer.length; l++) {
           for (let n = 0; n < this.nodesByLayer[l].length; n++) {
             const node = this.nodesByLayer[l][n];
             const dx = mx - node.x;
             const dy = my - node.y;
-            if (dx * dx + dy * dy <= (node.r + 5) * (node.r + 5)) {
+            const hitR = Math.max(node.r + 4 * dpr, 7 * dpr);
+            const distSq = dx * dx + dy * dy;
+            if (distSq <= hitR * hitR && distSq < bestDistSq) {
+              bestDistSq = distSq;
               found = { layerIdx: l, nodeIdx: n };
-              break;
             }
           }
-          if (found) break;
         }
         this.hoverNode = found;
         this.canvas.style.cursor = found ? "pointer" : "default";
@@ -257,6 +272,7 @@
 
       const W = canvas.width;
       const H = canvas.height;
+      const expanded = this.isExpanded;
 
       ctx.fillStyle = "#0f0f10";
       ctx.fillRect(0, 0, W, H);
@@ -282,24 +298,22 @@
       }
 
       // 6 columns matching HardenedCNN exact architecture
-      const xCols = [
-        W * 0.10, // Input 784
-        W * 0.27, // Conv1 (24)
-        W * 0.44, // Conv2+Pool (24)
-        W * 0.60, // Conv3+Pool (48)
-        W * 0.76, // FC1 Emb (64)
-        W * 0.90, // FC2 Out (10)
-      ];
-      const topPad = H * 0.16;
-      const botPad = H * 0.12;
-      const spanY = H - topPad - botPad;
+      const xCols = expanded
+        ? [W * 0.085, W * 0.25, W * 0.42, W * 0.59, W * 0.76, W * 0.905]
+        : [W * 0.10, W * 0.27, W * 0.44, W * 0.60, W * 0.76, W * 0.90];
+      const topPad = expanded ? Math.max(58 * dpr, H * 0.085) : H * 0.16;
+      const botPad = expanded ? Math.max(48 * dpr, H * 0.07) : H * 0.12;
+      const spanY = Math.max(80 * dpr, H - topPad - botPad);
       const midY = topPad + spanY * 0.5;
 
       const layers = [[], [], [], [], [], []];
       const ellipses = [];
 
-      // Col 0: INPUT 784 (14 sampled pixel strips with ellipsis)
-      const rIn = Math.max(3.8 * dpr, Math.min(6 * dpr, spanY / 42));
+      // Col 0: INPUT 784 (always kept minimized: 14 sampled pixel strips with ellipsis)
+      const rIn = Math.max(
+        3.8 * dpr,
+        Math.min((expanded ? 7.0 : 6.0) * dpr, spanY / (expanded ? 34 : 42))
+      );
       for (let i = 0; i < 14; i++) {
         const isBot = i >= 7;
         const frac = isBot ? 0.56 + ((i - 7) / 6) * 0.44 : (i / 6) * 0.44;
@@ -309,13 +323,15 @@
           r: rIn,
           act: inputActs[i],
           color: [226, 232, 240],
-          label: `Input strip #${i + 1}/14`,
+          label: `Input strip #${i + 1}/14 (784 minimized)`,
         });
       }
       ellipses.push({ x: xCols[0], y: midY });
 
       // Col 1: CONV1 (all 24 channels)
-      const r24 = Math.max(3.2 * dpr, Math.min(5.2 * dpr, spanY / 56));
+      const r24 = expanded
+        ? Math.max(3.6 * dpr, Math.min(7.5 * dpr, (spanY / 23) * 0.34))
+        : Math.max(3.2 * dpr, Math.min(5.2 * dpr, spanY / 56));
       for (let i = 0; i < 24; i++) {
         const pal = FILTER_PALETTE[i % 8];
         layers[1].push({
@@ -324,7 +340,7 @@
           r: r24,
           act: c1Acts[i],
           color: pal,
-          label: `CONV1 ch #${i} (28×28)`,
+          label: `CONV1 ch #${i}/23 (28×28)`,
         });
       }
 
@@ -337,45 +353,76 @@
           r: r24,
           act: c2Acts[i],
           color: pal,
-          label: `CONV2+Pool ch #${i} (14×14)`,
+          label: `CONV2+Pool ch #${i}/23 (14×14)`,
         });
       }
 
-      // Col 3: CONV3+POOL (16 sampled across 48 channels with ellipsis)
-      const r16 = Math.max(4.0 * dpr, Math.min(6.4 * dpr, spanY / 42));
-      for (let idx = 0; idx < CONV3_SAMPLE_INDICES.length; idx++) {
-        const ch = CONV3_SAMPLE_INDICES[idx];
-        const isBot = idx >= 8;
-        const frac = isBot ? 0.56 + ((idx - 8) / 7) * 0.44 : (idx / 7) * 0.44;
-        layers[3].push({
-          x: xCols[3],
-          y: topPad + frac * spanY,
-          r: r16,
-          act: c3Acts[ch],
-          color: FILTER_PALETTE[ch % 8],
-          label: `CONV3+Pool ch #${ch}/47 (7×7)`,
-        });
+      // Col 3: CONV3+POOL (16 sampled in compact mode; ALL 48 channels in fullscreen)
+      if (expanded) {
+        const r48 = Math.max(2.1 * dpr, Math.min(5.2 * dpr, (spanY / 47) * 0.36));
+        for (let ch = 0; ch < 48; ch++) {
+          layers[3].push({
+            x: xCols[3],
+            y: topPad + (ch / 47) * spanY,
+            r: r48,
+            act: c3Acts[ch],
+            color: FILTER_PALETTE[ch % 8],
+            label: `CONV3+Pool ch #${ch}/47 (7×7)`,
+          });
+        }
+      } else {
+        const r16 = Math.max(4.0 * dpr, Math.min(6.4 * dpr, spanY / 42));
+        for (let idx = 0; idx < CONV3_SAMPLE_INDICES.length; idx++) {
+          const ch = CONV3_SAMPLE_INDICES[idx];
+          const isBot = idx >= 8;
+          const frac = isBot ? 0.56 + ((idx - 8) / 7) * 0.44 : (idx / 7) * 0.44;
+          layers[3].push({
+            x: xCols[3],
+            y: topPad + frac * spanY,
+            r: r16,
+            act: c3Acts[ch],
+            color: FILTER_PALETTE[ch % 8],
+            label: `CONV3+Pool ch #${ch}/47 (7×7)`,
+          });
+        }
+        ellipses.push({ x: xCols[3], y: midY });
       }
-      ellipses.push({ x: xCols[3], y: midY });
 
-      // Col 4: FC1 EMB (16 sampled across 64 dims with ellipsis)
-      for (let idx = 0; idx < FC1_SAMPLE_INDICES.length; idx++) {
-        const dimIdx = FC1_SAMPLE_INDICES[idx];
-        const isBot = idx >= 8;
-        const frac = isBot ? 0.56 + ((idx - 8) / 7) * 0.44 : (idx / 7) * 0.44;
-        layers[4].push({
-          x: xCols[4],
-          y: topPad + frac * spanY,
-          r: r16,
-          act: embActs[dimIdx],
-          color: [161, 161, 166],
-          label: `FC1 emb[${dimIdx}] (64-dim)`,
-        });
+      // Col 4: FC1 EMB (16 sampled in compact mode; ALL 64 dimensions in fullscreen)
+      if (expanded) {
+        const r64 = Math.max(1.8 * dpr, Math.min(4.1 * dpr, (spanY / 63) * 0.36));
+        for (let dimIdx = 0; dimIdx < 64; dimIdx++) {
+          layers[4].push({
+            x: xCols[4],
+            y: topPad + (dimIdx / 63) * spanY,
+            r: r64,
+            act: embActs[dimIdx],
+            color: [161, 161, 166],
+            label: `FC1 emb[${dimIdx}]/63 (64-dim)`,
+          });
+        }
+      } else {
+        const r16 = Math.max(4.0 * dpr, Math.min(6.4 * dpr, spanY / 42));
+        for (let idx = 0; idx < FC1_SAMPLE_INDICES.length; idx++) {
+          const dimIdx = FC1_SAMPLE_INDICES[idx];
+          const isBot = idx >= 8;
+          const frac = isBot ? 0.56 + ((idx - 8) / 7) * 0.44 : (idx / 7) * 0.44;
+          layers[4].push({
+            x: xCols[4],
+            y: topPad + frac * spanY,
+            r: r16,
+            act: embActs[dimIdx],
+            color: [161, 161, 166],
+            label: `FC1 emb[${dimIdx}] (64-dim)`,
+          });
+        }
+        ellipses.push({ x: xCols[4], y: midY });
       }
-      ellipses.push({ x: xCols[4], y: midY });
 
       // Col 5: FC2 OUT (10 digits)
-      const rOut = Math.max(5.5 * dpr, Math.min(9.0 * dpr, spanY / 27));
+      const rOut = expanded
+        ? Math.max(6.5 * dpr, Math.min(12.0 * dpr, spanY / 28))
+        : Math.max(5.5 * dpr, Math.min(9.0 * dpr, spanY / 27));
       for (let i = 0; i < 10; i++) {
         layers[5].push({
           x: xCols[5],
@@ -409,12 +456,12 @@
       ctx.stroke();
 
       ctx.fillStyle = "rgba(237, 237, 237, 0.82)";
-      ctx.font = `500 ${11 * dpr}px "IBM Plex Mono", monospace`;
+      ctx.font = `500 ${(expanded ? 12 : 11) * dpr}px "IBM Plex Mono", monospace`;
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
       ctx.fillText("784", bx - bw * 1.15, midY);
 
-      // Vertical '...' ellipses on sampled columns
+      // Vertical '...' ellipses on sampled columns (Input only in fullscreen; Input + Conv3 + FC1 in compact)
       ctx.fillStyle = "rgba(133, 133, 139, 0.72)";
       for (const ep of ellipses) {
         for (let k = -1; k <= 1; k++) {
@@ -428,35 +475,85 @@
       // 2. Two-line column headers matching HardenedCNN tensor dimensions
       ctx.save();
       ctx.textAlign = "center";
-      const colMeta = [
-        ["Input", "28×28"],
-        ["Conv1", "24@28×28"],
-        ["Conv2+P", "24@14×14"],
-        ["Conv3+P", "48@7×7"],
-        ["FC1 emb", "64-dim"],
-        ["Output", "0–9"],
-      ];
+      const colMeta = expanded
+        ? [
+            ["Input", "28×28 · minimized"],
+            ["Conv1", "all 24 @ 28×28"],
+            ["Conv2+P", "all 24 @ 14×14"],
+            ["Conv3+P", "all 48 @ 7×7"],
+            ["FC1 emb", "all 64 dims"],
+            ["Output", "0–9"],
+          ]
+        : [
+            ["Input", "28×28"],
+            ["Conv1", "24@28×28"],
+            ["Conv2+P", "24@14×14"],
+            ["Conv3+P", "48@7×7"],
+            ["FC1 emb", "64-dim"],
+            ["Output", "0–9"],
+          ];
+      const titleSize = (expanded ? 11.5 : 10) * dpr;
+      const subSize = (expanded ? 9.5 : 8.6) * dpr;
+      const titleY = expanded ? topPad * 0.36 : topPad * 0.34;
+      const subY = expanded ? topPad * 0.66 : topPad * 0.62;
       colMeta.forEach(([title, sub], i) => {
-        ctx.font = `500 ${10 * dpr}px "IBM Plex Mono", monospace`;
+        ctx.font = `500 ${titleSize}px "IBM Plex Mono", monospace`;
         ctx.fillStyle = i === 5 ? "rgba(237, 237, 237, 0.92)" : "rgba(237, 237, 237, 0.78)";
-        ctx.fillText(title, xCols[i], topPad * 0.34);
-        ctx.font = `400 ${8.6 * dpr}px "IBM Plex Mono", monospace`;
+        ctx.fillText(title, xCols[i], titleY);
+        ctx.font = `400 ${subSize}px "IBM Plex Mono", monospace`;
         ctx.fillStyle = "rgba(133, 133, 139, 0.85)";
-        ctx.fillText(sub, xCols[i], topPad * 0.62);
+        ctx.fillText(sub, xCols[i], subY);
       });
 
       // Subtle UMAP + Mahalanobis OOD branch callout from FC1 EMB
       ctx.fillStyle = "rgba(161, 161, 166, 0.72)";
-      ctx.font = `400 ${8.4 * dpr}px "IBM Plex Mono", monospace`;
-      ctx.fillText("↳ UMAP + OOD", xCols[4], topPad + spanY + 15 * dpr);
+      ctx.font = `400 ${(expanded ? 9.2 : 8.4) * dpr}px "IBM Plex Mono", monospace`;
+      ctx.fillText("↳ UMAP + OOD", xCols[4], topPad + spanY + (expanded ? 18 : 15) * dpr);
       ctx.restore();
 
       // 3. Synaptic mesh & forward signal pulses across all 5 transitions
+      //    Two-pass renderer keeps 48x64 fullscreen mesh smooth at 60 FPS:
+      //    Pass A batches weak resting lines into one stroke() per layer pair;
+      //    Pass B strokes active/hovered lines with filter colors + traveling sparks.
       const hov = this.hoverNode;
       for (let l = 0; l < 5; l++) {
         const srcLayer = layers[l];
         const dstLayer = layers[l + 1];
+        const pairCount = srcLayer.length * dstLayer.length;
+        const restingStride = pairCount > 2000 ? 5 : pairCount > 900 ? 3 : 2;
+        const sparkStride = pairCount > 2000 ? 4 : pairCount > 900 ? 3 : 2;
+        const activeThreshold = pairCount > 1500 ? 0.28 : 0.25;
 
+        // Pass A: batched resting background mesh
+        const restingAlpha = hov
+          ? (pairCount > 1500 ? 0.008 : 0.012)
+          : st
+            ? (pairCount > 1500 ? 0.022 : 0.036)
+            : (pairCount > 1500 ? 0.028 : 0.048);
+        ctx.beginPath();
+        for (let i = 0; i < srcLayer.length; i++) {
+          const a = srcLayer[i];
+          for (let j = 0; j < dstLayer.length; j++) {
+            const b = dstLayer[j];
+            const isHighlighted =
+              hov &&
+              ((hov.layerIdx === l && hov.nodeIdx === i) ||
+                (hov.layerIdx === l + 1 && hov.nodeIdx === j));
+            if (isHighlighted) continue;
+
+            const strength = a.act * b.act;
+            if (st && strength > activeThreshold) continue;
+            if ((i + j) % restingStride !== 0) continue;
+
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+          }
+        }
+        ctx.strokeStyle = `rgba(148, 163, 184, ${restingAlpha.toFixed(3)})`;
+        ctx.lineWidth = 0.55 * dpr;
+        ctx.stroke();
+
+        // Pass B: active colored pathways, hovered neuron fan-in/fan-out, and sparks
         for (let i = 0; i < srcLayer.length; i++) {
           const a = srcLayer[i];
           for (let j = 0; j < dstLayer.length; j++) {
@@ -467,36 +564,31 @@
               hov &&
               ((hov.layerIdx === l && hov.nodeIdx === i) ||
                 (hov.layerIdx === l + 1 && hov.nodeIdx === j));
+            if (!isHighlighted && (!st || strength <= activeThreshold)) continue;
+
             const dimmed = hov && !isHighlighted;
-
-            // Keep 24x24 dense mesh ultra-clean: skip faintest resting lines unless active/hovered
-            if (st && !isHighlighted && strength < 0.045 && (i + j) % 2 === 1) {
-              continue;
+            let alpha = st ? 0.05 + Math.pow(strength, 0.85) * (pairCount > 1500 ? 0.52 : 0.62) : 0.08;
+            if (isHighlighted) {
+              alpha = Math.min(0.95, (st ? 0.22 + strength * 0.72 : 0.42));
             }
-
-            let alpha = st ? 0.032 + Math.pow(strength, 0.85) * 0.62 : 0.05;
-            if (isHighlighted) alpha = Math.min(0.95, alpha + 0.45);
-            if (dimmed) alpha *= 0.18;
+            if (dimmed) alpha *= 0.16;
 
             ctx.beginPath();
             ctx.moveTo(a.x, a.y);
             ctx.lineTo(b.x, b.y);
-            if (strength > 0.25 || isHighlighted) {
-              ctx.strokeStyle = rgbCss(b.color, alpha);
-              ctx.lineWidth = (0.6 + strength * 1.45 + (isHighlighted ? 0.65 : 0)) * dpr;
-            } else {
-              ctx.strokeStyle = `rgba(148, 163, 184, ${alpha.toFixed(3)})`;
-              ctx.lineWidth = 0.55 * dpr;
-            }
+            ctx.strokeStyle = rgbCss(b.color, alpha);
+            ctx.lineWidth =
+              ((pairCount > 1500 ? 0.48 : 0.6) + strength * (pairCount > 1500 ? 1.15 : 1.45) + (isHighlighted ? 0.65 : 0)) *
+              dpr;
             ctx.stroke();
 
             // Traveling signal spark along strong pathways
-            if (st && strength > 0.36 && !dimmed && (i + j) % 2 === 0) {
+            if (st && strength > 0.36 && !dimmed && (i + j) % sparkStride === 0) {
               const t = (this.pulsePhase + l * 0.19 + (i * 0.09 + j * 0.13)) % 1;
               const px = a.x + (b.x - a.x) * t;
               const py = a.y + (b.y - a.y) * t;
               ctx.beginPath();
-              ctx.arc(px, py, (1.2 + strength * 1.2) * dpr, 0, Math.PI * 2);
+              ctx.arc(px, py, (1.1 + strength * 1.15) * dpr, 0, Math.PI * 2);
               ctx.fillStyle = rgbCss(b.color, 0.82);
               ctx.fill();
             }
@@ -504,7 +596,7 @@
         }
       }
 
-      // 4. Neuron nodes + glow + output digit labels
+      // 4. Neuron nodes + subtle active halo + output digit labels
       for (let l = 0; l < layers.length; l++) {
         for (let n = 0; n < layers[l].length; n++) {
           const node = layers[l][n];
@@ -513,7 +605,7 @@
 
           if (st && (node.act > 0.38 || isWin || isHov)) {
             ctx.beginPath();
-            ctx.arc(node.x, node.y, node.r * (isWin ? 2.15 : 1.8), 0, Math.PI * 2);
+            ctx.arc(node.x, node.y, node.r * (isWin ? 2.15 : 1.75), 0, Math.PI * 2);
             ctx.fillStyle = rgbCss(node.color, (isWin ? 0.3 : 0.16) * Math.max(0.4, node.act));
             ctx.fill();
           }
@@ -540,11 +632,11 @@
                   ? "#e5a93c"
                   : "#47a8ff"
                 : "rgba(237, 237, 237, 0.45)";
-          ctx.lineWidth = (isHov || isWin ? 1.8 : 1.0) * dpr;
+          ctx.lineWidth = (isHov || isWin ? 1.8 : expanded && (l === 3 || l === 4) ? 0.85 : 1.0) * dpr;
           ctx.stroke();
 
           if (l === 5) {
-            ctx.font = `${isWin ? "600" : "400"} ${11 * dpr}px "IBM Plex Mono", monospace`;
+            ctx.font = `${isWin ? "600" : "400"} ${(expanded ? 12.5 : 11) * dpr}px "IBM Plex Mono", monospace`;
             ctx.textAlign = "left";
             ctx.textBaseline = "middle";
             ctx.fillStyle = isWin
@@ -553,37 +645,42 @@
                 : "#47a8ff"
               : "rgba(161, 161, 166, 0.85)";
             const pctTxt = st && (isWin || isHov) ? ` ${(node.act * 100).toFixed(0)}%` : "";
-            ctx.fillText(`${n}${pctTxt}`, node.x + node.r + 6 * dpr, node.y + 0.5 * dpr);
+            ctx.fillText(`${n}${pctTxt}`, node.x + node.r + (expanded ? 8 : 6) * dpr, node.y + 0.5 * dpr);
           }
         }
       }
 
-      // 5. Bottom live hover / active digit readout
+      // 5. Bottom live hover / active digit readout (shifted slightly left in compact mode so it clears the corner button)
       ctx.save();
-      ctx.font = `500 ${10 * dpr}px "IBM Plex Mono", monospace`;
+      ctx.font = `500 ${(expanded ? 11.5 : 10) * dpr}px "IBM Plex Mono", monospace`;
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
+      const readoutX = expanded ? W * 0.5 : W * 0.43;
+      const readoutY = H - (expanded ? 18 : 11) * dpr;
       if (hov && layers[hov.layerIdx] && layers[hov.layerIdx][hov.nodeIdx]) {
         const node = layers[hov.layerIdx][hov.nodeIdx];
         ctx.fillStyle = "#ededed";
         ctx.fillText(
           `${node.label} · activation ${(node.act * 100).toFixed(1)}%`,
-          W * 0.5,
-          H - 6 * dpr
+          readoutX,
+          readoutY
         );
       } else if (st) {
         ctx.fillStyle = "rgba(161, 161, 166, 0.85)";
+        const modeHint = expanded ? "all 170 hidden + output neurons · hover any neuron" : "hover any neuron to inspect";
         ctx.fillText(
-          `Digit #${st.digitIdx + 1}/${st.totalDigits} → ${st.isOod ? "OOD (?)" : `Pred ${st.predLabel}`} · hover any neuron to inspect`,
-          W * 0.5,
-          H - 6 * dpr
+          `Digit #${st.digitIdx + 1}/${st.totalDigits} → ${st.isOod ? "OOD (?)" : `Pred ${st.predLabel}`} · ${modeHint}`,
+          readoutX,
+          readoutY
         );
       } else {
         ctx.fillStyle = "rgba(133, 133, 139, 0.78)";
         ctx.fillText(
-          "Draw digits or choose 2026 to inspect all 6 HardenedCNN layers",
-          W * 0.5,
-          H - 6 * dpr
+          expanded
+            ? "Full HardenedCNN topology (Input 784 minimized · 24 → 24 → 48 → 64 → 10)"
+            : "Draw digits or choose 2026 to inspect all 6 HardenedCNN layers",
+          readoutX,
+          readoutY
         );
       }
       ctx.restore();
