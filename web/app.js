@@ -382,6 +382,8 @@ const segStripEl = document.getElementById("seg-strip");
 const segCountEl = document.getElementById("seg-count");
 
 let isDrawing = false;
+let isErasing = false;
+let eraserPt = null;
 let hasInk = false;
 let lastPt = null;
 let segmentedDigits = [];
@@ -473,6 +475,19 @@ function resetReadouts() {
   renderUmapPoints([], 0);
 }
 
+function drawEraserRing() {
+  if (!isErasing || !eraserPt) return;
+  const r = (Number(brushSlider.value) * 1.35) / 2;
+  overlayCtx.save();
+  overlayCtx.beginPath();
+  overlayCtx.arc(eraserPt.x, eraserPt.y, r, 0, Math.PI * 2);
+  overlayCtx.strokeStyle = "rgba(237, 237, 237, 0.72)";
+  overlayCtx.lineWidth = 1.25;
+  overlayCtx.setLineDash([3, 3]);
+  overlayCtx.stroke();
+  overlayCtx.restore();
+}
+
 function drawBoundingBoxes(segments) {
   overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
   segments.forEach((seg, idx) => {
@@ -487,6 +502,7 @@ function drawBoundingBoxes(segments) {
     overlayCtx.font = '500 11px "IBM Plex Mono", monospace';
     overlayCtx.fillText(`#${idx + 1}`, Math.max(2, x0), Math.max(12, y0 - 5));
   });
+  drawEraserRing();
 }
 
 function renderSegmentedStrip(segments, activeDistortedImg01) {
@@ -862,7 +878,10 @@ async function scheduleInference(withOcclusion = false) {
 
     if (segmentedDigits.length === 0) {
       lastBatchResult = null;
+      hasInk = false;
+      canvasHintEl.classList.remove("is-hidden");
       overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+      drawEraserRing();
       renderSegmentedStrip([], null);
       resetReadouts();
       return;
@@ -1334,9 +1353,9 @@ function getCanvasPoint(e) {
   };
 }
 
-function strokeLine(a, b) {
-  drawCtx.strokeStyle = "#ffffff";
-  drawCtx.lineWidth = Number(brushSlider.value);
+function strokeLine(a, b, erase = false) {
+  drawCtx.strokeStyle = erase ? "#000000" : "#ffffff";
+  drawCtx.lineWidth = erase ? Number(brushSlider.value) * 1.35 : Number(brushSlider.value);
   drawCtx.lineCap = "round";
   drawCtx.lineJoin = "round";
   drawCtx.beginPath();
@@ -1345,30 +1364,72 @@ function strokeLine(a, b) {
   drawCtx.stroke();
 }
 
+drawCanvas.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+});
+
 drawCanvas.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 && e.button !== 2) return;
+  const eraseMode = e.button === 2;
+  if (eraseMode) e.preventDefault();
+
   stopAutoPlay();
   drawCanvas.setPointerCapture(e.pointerId);
   isDrawing = true;
-  hasInk = true;
-  canvasHintEl.classList.add("is-hidden");
+  isErasing = eraseMode;
   lastPt = getCanvasPoint(e);
-  strokeLine(lastPt, { x: lastPt.x + 0.01, y: lastPt.y + 0.01 });
+
+  if (eraseMode) {
+    eraserPt = lastPt;
+    if (!hasInk) {
+      drawBoundingBoxes(segmentedDigits);
+      return;
+    }
+  } else {
+    eraserPt = null;
+    hasInk = true;
+    canvasHintEl.classList.add("is-hidden");
+  }
+
+  strokeLine(lastPt, { x: lastPt.x + 0.01, y: lastPt.y + 0.01 }, eraseMode);
+  if (eraseMode) drawBoundingBoxes(segmentedDigits);
   scheduleInference(false);
 });
 
 drawCanvas.addEventListener("pointermove", (e) => {
   if (!isDrawing) return;
+  if (e.buttons === 0) {
+    endStroke();
+    return;
+  }
   const pt = getCanvasPoint(e);
-  strokeLine(lastPt, pt);
+  if (isErasing) {
+    eraserPt = pt;
+    if (hasInk) {
+      strokeLine(lastPt, pt, true);
+      scheduleInference(false);
+    }
+    drawBoundingBoxes(segmentedDigits);
+  } else {
+    strokeLine(lastPt, pt, false);
+    scheduleInference(false);
+  }
   lastPt = pt;
-  scheduleInference(false);
 });
 
 function endStroke() {
   if (!isDrawing) return;
+  const wasErasing = isErasing;
   isDrawing = false;
+  isErasing = false;
+  eraserPt = null;
   lastPt = null;
-  scheduleInference(true);
+  if (wasErasing) {
+    drawBoundingBoxes(segmentedDigits);
+  }
+  if (hasInk) {
+    scheduleInference(true);
+  }
 }
 
 drawCanvas.addEventListener("pointerup", endStroke);
