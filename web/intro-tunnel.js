@@ -702,8 +702,6 @@
   async function runIntro({ onReveal } = {}) {
     const overlayEl = document.getElementById("intro-overlay");
     const canvas = document.getElementById("intro-canvas");
-    const progressFill = document.getElementById("intro-progress-fill");
-    const sampleCounter = document.getElementById("intro-sample-counter");
     const skipBtn = document.getElementById("intro-skip-btn");
 
     if (!overlayEl || !canvas) {
@@ -723,8 +721,6 @@
     overlayEl.style.display = "block";
     overlayEl.style.opacity = "1";
     overlayEl.style.transform = "scale(1)";
-
-    if (progressFill) progressFill.style.transform = "scaleX(0)";
 
     // Honor reduced-motion accessibility preference with a gentle 0.55s reveal
     const prefersReduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -756,15 +752,7 @@
     activeStop = startWebGLTunnel(
       canvas,
       atlas,
-      (p) => {
-        if (progressFill) {
-          progressFill.style.transform = `scaleX(${p.toFixed(4)})`;
-        }
-        if (sampleCounter) {
-          const sampleNum = Math.min(60000, Math.floor(p * p * 60000));
-          sampleCounter.textContent = `${sampleNum.toLocaleString()} / 60,000 MNIST SHEETS`;
-        }
-      },
+      () => {},
       () => {
         clearTimeout(watchdog);
         window.removeEventListener("keydown", onKey);

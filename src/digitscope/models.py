@@ -62,17 +62,24 @@ class HardenedCNN(nn.Module):
         self.drop = nn.Dropout(p=dropout)
         self.fc2 = nn.Linear(self.EMBEDDING_DIM, 10)
 
+    def forward_all_layers(
+        self, x: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return ``(logits, embedding, conv1_28x28, conv2_14x14, conv3_14x14)``."""
+        c1 = F.relu(self.bn1(self.conv1(x)))                    # [B, 24, 28, 28]
+        c2 = F.max_pool2d(F.relu(self.bn2(self.conv2(c1))), 2)  # [B, 24, 14, 14]
+        c3 = F.relu(self.bn3(self.conv3(c2)))                   # [B, 48, 14, 14]
+        pooled = F.max_pool2d(c3, 2)                            # [B, 48, 7, 7]
+        flat = pooled.reshape(x.size(0), -1)
+        emb = F.relu(self.fc1(flat))                            # [B, 64]
+        logits = self.fc2(self.drop(emb))                       # [B, 10]
+        return logits, emb, c1, c2, c3
+
     def forward_features(
         self, x: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Return ``(logits, embedding, conv1_map_28x28, conv3_map_14x14)``."""
-        c1 = F.relu(self.bn1(self.conv1(x)))            # [B, 24, 28, 28]
-        c2 = F.max_pool2d(F.relu(self.bn2(self.conv2(c1))), 2)  # [B, 24, 14, 14]
-        c3 = F.relu(self.bn3(self.conv3(c2)))           # [B, 48, 14, 14]
-        pooled = F.max_pool2d(c3, 2)                    # [B, 48, 7, 7]
-        flat = pooled.reshape(x.size(0), -1)
-        emb = F.relu(self.fc1(flat))                    # [B, 64]
-        logits = self.fc2(self.drop(emb))               # [B, 10]
+        logits, emb, c1, _, c3 = self.forward_all_layers(x)
         return logits, emb, c1, c3
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -205,7 +212,12 @@ class GlassBoxWrapper(nn.Module):
     2. ood_score:        [B, 1]          (blended entropy + Mahalanobis OOD score in [0, 1])
     3. umap_xy:          [B, 2]          (live 2D coordinates on the 10k MNIST cluster map)
     4. conv1_top8:       [B, 8, 28, 28]  (crisp edge/stroke feature maps)
-    5. conv2_top8:       [B, 8, 14, 14]  (crisp deeper loop/corner feature maps)
+    5. conv2_top8:       [B, 8, 14, 14]  (crisp pooled mid-level curve maps)
+    6. conv3_top8:       [B, 8, 14, 14]  (crisp deeper loop/corner feature maps)
+    7. conv1_energy:     [B, 24]         (mean spatial activation across all 24 conv1 channels)
+    8. conv2_energy:     [B, 24]         (mean spatial activation across all 24 conv2 channels)
+    9. conv3_energy:     [B, 48]         (mean spatial activation across all 48 conv3 channels)
+    10. embedding:       [B, 64]         (fc1 64-dim latent representation)
     """
 
     def __init__(
@@ -216,6 +228,7 @@ class GlassBoxWrapper(nn.Module):
         umap_head: ParametricUMAPHead,
         conv1_indices: list[int] | None = None,
         conv2_indices: list[int] | None = None,
+        conv3_indices: list[int] | None = None,
     ) -> None:
         super().__init__()
         self.backbone = backbone
@@ -225,20 +238,48 @@ class GlassBoxWrapper(nn.Module):
 
         c1_idx = conv1_indices if conv1_indices is not None else list(range(8))
         c2_idx = conv2_indices if conv2_indices is not None else list(range(8))
+        c3_idx = conv3_indices if conv3_indices is not None else list(range(8))
         self.register_buffer("conv1_indices", torch.tensor(c1_idx, dtype=torch.long))
         self.register_buffer("conv2_indices", torch.tensor(c2_idx, dtype=torch.long))
+        self.register_buffer("conv3_indices", torch.tensor(c3_idx, dtype=torch.long))
 
     def forward(
         self, x: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        logits, emb, c1, c3 = self.backbone.forward_features(x)
+    ) -> tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+    ]:
+        logits, emb, c1, c2, c3 = self.backbone.forward_all_layers(x)
         cal_logits = self.scaler(logits)
         calibrated_probs = F.softmax(cal_logits, dim=1)
         ood_score = self.ood_head(emb, calibrated_probs)
         umap_xy = self.umap_head(emb)
         conv1_top8 = torch.index_select(c1, dim=1, index=self.conv1_indices)
-        conv2_top8 = torch.index_select(c3, dim=1, index=self.conv2_indices)
-        return calibrated_probs, ood_score, umap_xy, conv1_top8, conv2_top8
+        conv2_top8 = torch.index_select(c2, dim=1, index=self.conv2_indices)
+        conv3_top8 = torch.index_select(c3, dim=1, index=self.conv3_indices)
+        conv1_energy = c1.mean(dim=(2, 3))
+        conv2_energy = c2.mean(dim=(2, 3))
+        conv3_energy = c3.mean(dim=(2, 3))
+        return (
+            calibrated_probs,
+            ood_score,
+            umap_xy,
+            conv1_top8,
+            conv2_top8,
+            conv3_top8,
+            conv1_energy,
+            conv2_energy,
+            conv3_energy,
+            emb,
+        )
 
 
 def compute_ece(probs: torch.Tensor, labels: torch.Tensor, n_bins: int = 15) -> float:

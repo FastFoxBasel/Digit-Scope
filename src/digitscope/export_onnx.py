@@ -95,6 +95,11 @@ def export_glassbox_onnx(
         "umap_xy",
         "conv1_top8",
         "conv2_top8",
+        "conv3_top8",
+        "conv1_energy",
+        "conv2_energy",
+        "conv3_energy",
+        "embedding",
     ]
     dynamic_axes = {"input": {0: "batch_size"}}
     for name in output_names:

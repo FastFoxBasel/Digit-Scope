@@ -23,7 +23,11 @@ import torch.nn.functional as F
 from PIL import Image
 
 from digitscope.data import get_mnist_loaders, set_seed
-from digitscope.export_onnx import DEFAULT_GLASSBOX_ONNX_PATH, export_glassbox_onnx
+from digitscope.export_onnx import (
+    DEFAULT_GLASSBOX_ONNX_PATH,
+    export_glassbox_onnx,
+    resolve_baseline_checkpoint,
+)
 from digitscope.models import (
     GlassBoxWrapper,
     HardenedCNN,
@@ -31,6 +35,7 @@ from digitscope.models import (
     ParametricUMAPHead,
     TemperatureScaler,
     compute_ece,
+    load_baseline_model,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -46,22 +51,24 @@ def _collect_all(
     device: torch.device,
     *,
     track_conv_energy: bool = False,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, list[int], list[int]]:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, list[int], list[int], list[int]]:
     model.eval()
     logits_list, embs_list, labels_list = [], [], []
     c1_energy = torch.zeros(24, dtype=torch.float64)
+    c2_energy = torch.zeros(24, dtype=torch.float64)
     c3_energy = torch.zeros(48, dtype=torch.float64)
     batches = 0
 
     for x, y in loader:
         x = x.to(device, non_blocking=True)
-        logits, emb, c1, c3 = model.forward_features(x)
+        logits, emb, c1, c2, c3 = model.forward_all_layers(x)
         logits_list.append(logits.cpu())
         embs_list.append(emb.cpu())
         labels_list.append(y.cpu())
         if track_conv_energy:
             # Rank filters by spatial standard deviation (rich edges/shapes, no dead filters)
             c1_energy += c1.detach().cpu().std(dim=(2, 3)).mean(dim=0).double()
+            c2_energy += c2.detach().cpu().std(dim=(2, 3)).mean(dim=0).double()
             c3_energy += c3.detach().cpu().std(dim=(2, 3)).mean(dim=0).double()
             batches += 1
 
@@ -70,12 +77,24 @@ def _collect_all(
         if track_conv_energy
         else list(range(8))
     )
+    c2_top8 = (
+        torch.topk(c2_energy / max(1, batches), k=8).indices.tolist()
+        if track_conv_energy
+        else list(range(8))
+    )
     c3_top8 = (
         torch.topk(c3_energy / max(1, batches), k=8).indices.tolist()
         if track_conv_energy
         else list(range(8))
     )
-    return torch.cat(logits_list), torch.cat(embs_list), torch.cat(labels_list), c1_top8, c3_top8
+    return (
+        torch.cat(logits_list),
+        torch.cat(embs_list),
+        torch.cat(labels_list),
+        c1_top8,
+        c2_top8,
+        c3_top8,
+    )
 
 
 def _fit_parametric_umap_pytorch(
@@ -220,7 +239,7 @@ def build_glassbox_and_atlas(
     loaders = get_mnist_loaders(data_dir=data_dir, batch_size=256, augment=False, seed=seed)
 
     # 1. Validation features -> calibration + top-8 conv channel selection + Parametric UMAP
-    val_logits, val_embs, val_labels, c1_top8, c3_top8 = _collect_all(
+    val_logits, val_embs, val_labels, c1_top8, c2_top8, c3_top8 = _collect_all(
         backbone, loaders["val"], device, track_conv_energy=True
     )
 
@@ -236,7 +255,7 @@ def build_glassbox_and_atlas(
     if "ood_state_dict" in ckpt:
         ood_head.load_state_dict(ckpt["ood_state_dict"])
     else:
-        _, tr_embs, tr_labels, _, _ = _collect_all(backbone, loaders["train"], device)
+        _, tr_embs, tr_labels, _, _, _ = _collect_all(backbone, loaders["train"], device)
         ood_head.fit(tr_embs, tr_labels)
     ood_head.eval()
 
@@ -250,7 +269,8 @@ def build_glassbox_and_atlas(
         ood_head=ood_head.cpu(),
         umap_head=umap_head.cpu(),
         conv1_indices=c1_top8,
-        conv2_indices=c3_top8,
+        conv2_indices=c2_top8,
+        conv3_indices=c3_top8,
     ).eval()
 
     glassbox_ckpt.parent.mkdir(parents=True, exist_ok=True)
@@ -259,7 +279,8 @@ def build_glassbox_and_atlas(
             "state_dict": wrapper.state_dict(),
             "temperature": temperature,
             "conv1_indices": c1_top8,
-            "conv2_indices": c3_top8,
+            "conv2_indices": c2_top8,
+            "conv3_indices": c3_top8,
             "umap_r2": umap_r2,
         },
         glassbox_ckpt,
@@ -269,8 +290,10 @@ def build_glassbox_and_atlas(
     onnx_kb = onnx_output.stat().st_size / 1024
     print(f"Exported multi-output GlassBox ONNX -> {onnx_output} ({onnx_kb:.1f} KB)")
 
-    # 3. Project all 10,000 MNIST test digits into test_atlas.json
-    test_logits, test_embs, test_labels, _, _ = _collect_all(backbone.to(device), loaders["test"], device)
+    # 3. Project all 10,000 MNIST test digits into test_atlas.json (Hardened + Baseline comparison)
+    test_logits, test_embs, test_labels, _, _, _ = _collect_all(
+        backbone.to(device), loaders["test"], device
+    )
     with torch.no_grad():
         test_probs = F.softmax(scaler(test_logits), dim=1)
         test_xy = umap_head(test_embs).numpy()
@@ -280,29 +303,90 @@ def build_glassbox_and_atlas(
     test_acc = 100.0 * (test_preds == test_labels).float().mean().item()
     test_ece = compute_ece(test_probs, test_labels)
 
-    # Compute confusion matrix & collect mistake gallery sorted by highest wrong confidence
+    # Also evaluate BaselineCNN on the exact same 10,000 test images for side-by-side Error Atlas
+    base_preds = None
+    base_conf = None
+    base_acc = None
+    base_ece = None
+    base_cm = None
+    try:
+        base_ckpt = resolve_baseline_checkpoint()
+        base_model = load_baseline_model(base_ckpt, device=device)
+        base_logits_list = []
+        with torch.no_grad():
+            for bx, _ in loaders["test"]:
+                base_logits_list.append(base_model(bx.to(device, non_blocking=True)).cpu())
+        base_probs = F.softmax(torch.cat(base_logits_list), dim=1)
+        base_conf, base_preds = base_probs.max(dim=1)
+        base_acc = 100.0 * (base_preds == test_labels).float().mean().item()
+        base_ece = compute_ece(base_probs, test_labels)
+        base_cm = np.zeros((10, 10), dtype=int)
+    except FileNotFoundError:
+        pass
+
+    # Compute confusion matrices & collect mistake galleries sorted by highest wrong confidence
     conf_matrix = np.zeros((10, 10), dtype=int)
     raw_test_imgs = loaders["test"].dataset.data.numpy()  # (10000, 28, 28) uint8
     mistakes = []
+    base_mistakes = []
+    both_wrong = 0
+    only_base_wrong = 0
+    only_hard_wrong = 0
 
     for idx in range(len(test_labels)):
         t = int(test_labels[idx].item())
-        p = int(test_preds[idx].item())
-        c = float(test_conf[idx].item())
-        conf_matrix[t, p] += 1
-        if t != p:
-            mistakes.append({
+        hp = int(test_preds[idx].item())
+        hc = float(test_conf[idx].item())
+        conf_matrix[t, hp] += 1
+
+        bp = int(base_preds[idx].item()) if base_preds is not None else None
+        bc = float(base_conf[idx].item()) if base_conf is not None else None
+        if base_cm is not None and bp is not None:
+            base_cm[t, bp] += 1
+
+        h_wrong = t != hp
+        b_wrong = bp is not None and t != bp
+        if h_wrong and b_wrong:
+            both_wrong += 1
+        elif b_wrong:
+            only_base_wrong += 1
+        elif h_wrong:
+            only_hard_wrong += 1
+
+        png_b64 = _encode_png_b64(raw_test_imgs[idx]) if (h_wrong or b_wrong) else None
+
+        if h_wrong:
+            entry = {
                 "index": idx,
                 "true": t,
-                "pred": p,
-                "conf": round(c, 4),
+                "pred": hp,
+                "conf": round(hc, 4),
                 "x": round(float(test_xy[idx, 0]), 3),
                 "y": round(float(test_xy[idx, 1]), 3),
-                "png": _encode_png_b64(raw_test_imgs[idx]),
-            })
-    mistakes.sort(key=lambda m: m["conf"], reverse=True)
+                "png": png_b64,
+            }
+            if bp is not None and bc is not None:
+                entry["other_pred"] = bp
+                entry["other_conf"] = round(bc, 4)
+                entry["both_wrong"] = b_wrong
+            mistakes.append(entry)
 
-    # Compact parallel arrays keep 10,000-point JSON fast to load (<260 KB)
+        if b_wrong and bp is not None and bc is not None:
+            base_mistakes.append({
+                "index": idx,
+                "true": t,
+                "pred": bp,
+                "conf": round(bc, 4),
+                "other_pred": hp,
+                "other_conf": round(hc, 4),
+                "both_wrong": h_wrong,
+                "png": png_b64,
+            })
+
+    mistakes.sort(key=lambda m: m["conf"], reverse=True)
+    base_mistakes.sort(key=lambda m: m["conf"], reverse=True)
+
+    # Compact parallel arrays keep 10,000-point JSON fast to load
     xs = [round(float(v), 3) for v in test_xy[:, 0]]
     ys = [round(float(v), 3) for v in test_xy[:, 1]]
     bounds = {
@@ -311,14 +395,13 @@ def build_glassbox_and_atlas(
         "ymin": round(float(np.percentile(test_xy[:, 1], 0.5)), 3),
         "ymax": round(float(np.percentile(test_xy[:, 1], 99.5)), 3),
     }
-    # Suggest OOD threshold at 99th percentile of clean validation OOD scores
     with torch.no_grad():
         val_probs = F.softmax(scaler(val_logits), dim=1)
         val_ood_scores = ood_head(val_embs, val_probs).squeeze(1).numpy()
     ood_threshold = round(float(np.clip(np.percentile(val_ood_scores, 98.5), 0.28, 0.55)), 3)
 
     atlas_payload = {
-        "version": 1,
+        "version": 2,
         "count": len(test_labels),
         "test_acc": round(test_acc, 2),
         "test_ece": round(test_ece, 4),
@@ -335,6 +418,18 @@ def build_glassbox_and_atlas(
         "ood": [round(float(v), 3) for v in test_ood.tolist()],
         "mistakes": mistakes,
     }
+    if base_cm is not None and base_acc is not None and base_ece is not None:
+        atlas_payload["baseline"] = {
+            "test_acc": round(base_acc, 2),
+            "test_ece": round(base_ece, 4),
+            "confusion_matrix": base_cm.tolist(),
+            "mistakes": base_mistakes,
+            "diff_summary": {
+                "both_wrong": both_wrong,
+                "only_baseline_wrong": only_base_wrong,
+                "only_hardened_wrong": only_hard_wrong,
+            },
+        }
 
     atlas_output.parent.mkdir(parents=True, exist_ok=True)
     atlas_output.write_text(json.dumps(atlas_payload, separators=(",", ":")), encoding="utf-8")

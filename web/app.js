@@ -9,9 +9,14 @@ const MNIST_MEAN = PRE ? PRE.MNIST_MEAN : 0.1307;
 const MNIST_STD = PRE ? PRE.MNIST_STD : 0.3081;
 const NORM_BLACK = (0.0 - MNIST_MEAN) / MNIST_STD; // -0.4242129 (true erased ink in normalized space)
 
-const BASELINE_URL = "./models/baseline.onnx";
-const HARDENED_URL = "./models/hardened_glassbox.onnx";
-const ATLAS_URL = "./models/test_atlas.json";
+const BASELINE_URL = "./models/baseline.onnx?v=unslop1";
+const HARDENED_URL = "./models/hardened_glassbox.onnx?v=unslop1";
+const ATLAS_URL = "./models/test_atlas.json?v=unslop1";
+
+const PLAY_ICON_HTML =
+  '<svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4" /></svg><span>Play all</span>';
+const PAUSE_ICON_HTML =
+  '<svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="4" height="16" /><rect x="14" y="4" width="4" height="16" /></svg><span>Pause</span>';
 
 const DIGIT_COLORS = [
   "#38bdf8", // 0 sky
@@ -74,15 +79,15 @@ function initSmoothScrollAndAnimations() {
     },
   });
 
-  gsap.set(".js-hero-reveal", { y: 26, opacity: 0 });
+  gsap.set(".js-hero-reveal", { y: 10, opacity: 0 });
 
   gsap.utils.toArray(".js-reveal").forEach((el) => {
     gsap.from(el, {
-      y: 30,
+      y: 12,
       opacity: 0,
-      duration: 0.72,
+      duration: 0.42,
       ease: "power2.out",
-      scrollTrigger: { trigger: el, start: "top 88%", once: true },
+      scrollTrigger: { trigger: el, start: "top 92%", once: true },
     });
   });
 }
@@ -93,9 +98,9 @@ function playHeroReveal() {
     gsap.to(".js-hero-reveal", {
       y: 0,
       opacity: 1,
-      duration: 0.8,
-      stagger: 0.08,
-      ease: "power3.out",
+      duration: 0.44,
+      stagger: 0.05,
+      ease: "power2.out",
       overwrite: "auto",
     });
   }
@@ -127,13 +132,19 @@ for (let d = 0; d < 10; d++) {
   });
 }
 
+const XRAY = window.DigitScopeXRay || null;
+
 function buildXrayCanvases(containerId, size) {
   const container = document.getElementById(containerId);
   const items = [];
+  const palette = XRAY ? XRAY.FILTER_PALETTE : null;
   for (let i = 0; i < 8; i++) {
     const c = document.createElement("canvas");
     c.width = size;
     c.height = size;
+    if (palette && XRAY) {
+      c.style.borderTop = `2px solid ${XRAY.rgbCss(palette[i], 0.95)}`;
+    }
     container.appendChild(c);
     items.push({ canvas: c, ctx: c.getContext("2d") });
   }
@@ -142,6 +153,9 @@ function buildXrayCanvases(containerId, size) {
 
 const conv1Canvases = buildXrayCanvases("conv1-grid", 28);
 const conv2Canvases = buildXrayCanvases("conv2-grid", 14);
+const conv3Canvases = buildXrayCanvases("conv3-grid", 14);
+const nnGraphCanvas = document.getElementById("nn-graph-canvas");
+const nnGraph = XRAY && nnGraphCanvas ? new XRAY.NetworkGraphView(nnGraphCanvas) : null;
 
 const umapLegendEl = document.getElementById("umap-legend");
 DIGIT_COLORS.forEach((col, d) => {
@@ -152,7 +166,7 @@ DIGIT_COLORS.forEach((col, d) => {
 });
 const errChip = document.createElement("span");
 errChip.className = "umap-chip";
-errChip.innerHTML = `<i style="background:#fb7185"></i>Mistakes`;
+errChip.innerHTML = `<i style="background:#e5484d"></i>Mistakes`;
 umapLegendEl.appendChild(errChip);
 
 // ---------------------------------------------------------------------------
@@ -208,10 +222,15 @@ async function loadModelsAndAtlas() {
         oodThreshold = atlasData.ood_threshold;
       }
       if (typeof atlasData.test_acc === "number") {
-        document.getElementById("hero-mnist-acc").textContent = `98.81% → ${atlasData.test_acc.toFixed(2)}%`;
+        const baseAcc =
+          atlasData.baseline && typeof atlasData.baseline.test_acc === "number"
+            ? atlasData.baseline.test_acc.toFixed(2)
+            : "98.81";
+        document.getElementById("hero-mnist-acc").textContent =
+          `${baseAcc}% / ${atlasData.test_acc.toFixed(2)}%`;
       }
       prerenderUmapAtlas();
-      renderUmapCursor(null, false);
+      renderUmapPoints([], 0);
       renderConfusionMatrixAndMistakes(null, null);
     }
   } catch {
@@ -220,10 +239,10 @@ async function loadModelsAndAtlas() {
 
   if (baseSession && hardSession) {
     statusPillEl.classList.add("is-ready");
-    statusTextEl.textContent = "Baseline + GlassBox Ready · WASM";
+    statusTextEl.textContent = "Models ready · WASM";
   } else if (baseSession) {
     statusPillEl.classList.add("is-ready");
-    statusTextEl.textContent = "Baseline Ready · Hardened Pending";
+    statusTextEl.textContent = "Baseline ready · hardened pending";
   } else {
     statusPillEl.classList.add("is-error");
     statusTextEl.textContent = "Model load failed";
@@ -367,18 +386,40 @@ let hasInk = false;
 let lastPt = null;
 let segmentedDigits = [];
 let activeDigitIdx = 0;
+let lastBatchResult = null;
+let autoPlayTimer = null;
+
+const xrayPillsEl = document.getElementById("xray-digit-pills");
+const xrayFlowStripEl = document.getElementById("xray-all-digits-strip");
+const xrayPlayBtn = document.getElementById("xray-play-btn");
+const decompInputCanvas = document.getElementById("decomp-input");
+const decompConv1Canvas = document.getElementById("decomp-conv1");
+const decompConv2Canvas = document.getElementById("decomp-conv2");
+const decompConv3Canvas = document.getElementById("decomp-conv3");
+
+function stopAutoPlay() {
+  if (autoPlayTimer) {
+    clearInterval(autoPlayTimer);
+    autoPlayTimer = null;
+  }
+  if (xrayPlayBtn) {
+    xrayPlayBtn.innerHTML = PLAY_ICON_HTML;
+    xrayPlayBtn.classList.remove("btn--primary");
+  }
+}
 
 function clearAll() {
+  stopAutoPlay();
   drawCtx.fillStyle = "#000000";
   drawCtx.fillRect(0, 0, drawCanvas.width, drawCanvas.height);
   overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
   hasInk = false;
   segmentedDigits = [];
   activeDigitIdx = 0;
+  lastBatchResult = null;
   canvasHintEl.classList.remove("is-hidden");
   segCountEl.textContent = "0 digits";
-  segStripEl.innerHTML =
-    '<span class="mono" style="font-size: 0.74rem; color: var(--muted)">Draw on canvas to see merged boxes &amp; MNIST framing…</span>';
+  segStripEl.innerHTML = '<span class="empty-note mono">Draw above to segment</span>';
   resetReadouts();
 }
 
@@ -386,35 +427,50 @@ function resetReadouts() {
   document.getElementById("decoded-base").textContent = "—";
   document.getElementById("decoded-hard").textContent = "—";
   document.getElementById("base-digit").textContent = "—";
-  document.getElementById("base-conf").textContent = "Conf: —";
+  document.getElementById("base-conf").textContent = "Confidence: —";
   document.getElementById("base-entropy").textContent = "Entropy: —";
   document.getElementById("base-ms").textContent = "— ms";
   document.getElementById("hard-digit").textContent = "—";
   document.getElementById("hard-conf").textContent = hardSession
-    ? "Conf: —"
-    : "Waiting for hardened_glassbox.onnx";
+    ? "Confidence: —"
+    : "Waiting for model";
   document.getElementById("hard-ms").textContent = "— ms";
   document.getElementById("hard-card").classList.remove("is-ood");
   const badge = document.getElementById("hard-ood-badge");
   badge.classList.remove("is-alert");
   badge.textContent = "OOD: —";
-  document.getElementById("hard-ood-fill").style.width = "0%";
+  document.getElementById("hard-ood-fill").style.transform = "scaleX(0)";
   document.getElementById("latency-readout").textContent = "— ms";
-  document.getElementById("occlusion-ms").textContent = "—";
+  document.getElementById("occlusion-ms").textContent = "49× map";
   document.getElementById("umap-coords").textContent = "—";
+  document.getElementById("xray-status").textContent = "Active digit #1";
 
   probRows.forEach(({ row, baseFill, hardFill, pct }) => {
     row.classList.remove("is-top");
-    baseFill.style.width = "0%";
-    hardFill.style.width = "0%";
+    baseFill.style.transform = "scaleX(0)";
+    hardFill.style.transform = "scaleX(0)";
     pct.textContent = "0% / 0%";
   });
 
   conv1Canvases.forEach(({ ctx, canvas }) => ctx.clearRect(0, 0, canvas.width, canvas.height));
   conv2Canvases.forEach(({ ctx, canvas }) => ctx.clearRect(0, 0, canvas.width, canvas.height));
-  const occCanvas = document.getElementById("occlusion-canvas");
-  occCanvas.getContext("2d").clearRect(0, 0, 28, 28);
-  renderUmapCursor(null, false);
+  conv3Canvases.forEach(({ ctx, canvas }) => ctx.clearRect(0, 0, canvas.width, canvas.height));
+  [
+    decompInputCanvas,
+    decompConv1Canvas,
+    decompConv2Canvas,
+    decompConv3Canvas,
+    document.getElementById("occlusion-canvas"),
+  ].forEach((c) => {
+    if (c) c.getContext("2d").clearRect(0, 0, c.width, c.height);
+  });
+  if (xrayPillsEl) xrayPillsEl.innerHTML = "";
+  if (xrayFlowStripEl) {
+    xrayFlowStripEl.innerHTML =
+      '<span class="empty-note mono">Draw digits or choose <code>2026</code> to compare every digit pipeline</span>';
+  }
+  if (nnGraph) nnGraph.setState(null);
+  renderUmapPoints([], 0);
 }
 
 function drawBoundingBoxes(segments) {
@@ -422,13 +478,13 @@ function drawBoundingBoxes(segments) {
   segments.forEach((seg, idx) => {
     const { x0, y0, x1, y1 } = seg.box;
     const isSel = idx === activeDigitIdx;
-    overlayCtx.strokeStyle = isSel ? "#38bdf8" : "rgba(52, 211, 153, 0.72)";
-    overlayCtx.lineWidth = isSel ? 2 : 1.25;
+    overlayCtx.strokeStyle = isSel ? "#47a8ff" : "rgba(237, 237, 237, 0.45)";
+    overlayCtx.lineWidth = isSel ? 1.75 : 1.1;
     overlayCtx.setLineDash(isSel ? [] : [4, 3]);
     overlayCtx.strokeRect(x0 - 2, y0 - 2, x1 - x0 + 4, y1 - y0 + 4);
     overlayCtx.setLineDash([]);
-    overlayCtx.fillStyle = isSel ? "#38bdf8" : "#34d399";
-    overlayCtx.font = '600 11px "JetBrains Mono", monospace';
+    overlayCtx.fillStyle = isSel ? "#47a8ff" : "#a1a1a6";
+    overlayCtx.font = '500 11px "IBM Plex Mono", monospace';
     overlayCtx.fillText(`#${idx + 1}`, Math.max(2, x0), Math.max(12, y0 - 5));
   });
 }
@@ -437,8 +493,7 @@ function renderSegmentedStrip(segments, activeDistortedImg01) {
   segCountEl.textContent = `${segments.length} ${segments.length === 1 ? "digit" : "digits"}`;
   segStripEl.innerHTML = "";
   if (segments.length === 0) {
-    segStripEl.innerHTML =
-      '<span class="mono" style="font-size: 0.74rem; color: var(--muted)">No strokes detected yet…</span>';
+    segStripEl.innerHTML = '<span class="empty-note mono">No strokes detected</span>';
     return;
   }
 
@@ -467,8 +522,8 @@ function renderSegmentedStrip(segments, activeDistortedImg01) {
     tile.appendChild(c);
     tile.appendChild(lbl);
     tile.addEventListener("click", () => {
-      activeDigitIdx = idx;
-      scheduleInference(true);
+      stopAutoPlay();
+      selectActiveDigit(idx, true);
     });
     segStripEl.appendChild(tile);
   });
@@ -477,6 +532,7 @@ function renderSegmentedStrip(segments, activeDistortedImg01) {
 function renderFeatureMaps(canvases, flatData, spatialSize, batchIdx) {
   const plane = spatialSize * spatialSize;
   const baseOffset = batchIdx * 8 * plane;
+  const palette = XRAY ? XRAY.FILTER_PALETTE : null;
 
   for (let ch = 0; ch < 8; ch++) {
     const start = baseOffset + ch * plane;
@@ -487,16 +543,219 @@ function renderFeatureMaps(canvases, flatData, spatialSize, batchIdx) {
     }
     const { ctx } = canvases[ch];
     const img = ctx.createImageData(spatialSize, spatialSize);
+    const col = palette ? palette[ch] : [56, 189, 248];
     for (let i = 0; i < plane; i++) {
       const t = Math.max(0, Math.min(1, flatData[start + i] / maxVal));
-      // Deep obsidian -> indigo -> electric cyan -> crisp white
-      img.data[i * 4] = Math.round(t < 0.5 ? t * 2 * 52 : 52 + (t - 0.5) * 2 * 203);
-      img.data[i * 4 + 1] = Math.round(t < 0.4 ? t * 2.5 * 88 : 88 + (t - 0.4) * 1.66 * 167);
-      img.data[i * 4 + 2] = Math.round(Math.min(255, 20 + t * 235));
+      // Deep graphite -> signature filter hue -> crisp peak
+      const glow = t > 0.78 ? (t - 0.78) / 0.22 : 0;
+      img.data[i * 4] = Math.round(15 + col[0] * t * 0.88 + (255 - col[0]) * glow * 0.5);
+      img.data[i * 4 + 1] = Math.round(15 + col[1] * t * 0.88 + (255 - col[1]) * glow * 0.5);
+      img.data[i * 4 + 2] = Math.round(16 + col[2] * t * 0.88 + (255 - col[2]) * glow * 0.5);
       img.data[i * 4 + 3] = 255;
     }
     ctx.putImageData(img, 0, 0);
   }
+}
+
+function renderAllDigitsFlowStrip(batch) {
+  if (!xrayPillsEl || !xrayFlowStripEl) return;
+  const N = batch.processed.length;
+
+  xrayPillsEl.innerHTML = "";
+  xrayFlowStripEl.innerHTML = "";
+
+  for (let i = 0; i < N; i++) {
+    const hardProbs = batch.hardProbsAll ? batch.hardProbsAll[i] : null;
+    const baseProbs = batch.baseProbsAll ? batch.baseProbsAll[i] : null;
+    const probs = hardProbs || baseProbs;
+    const isOod = batch.oodScoresAll ? batch.oodScoresAll[i] >= oodThreshold : false;
+    const pred = probs ? argmax(probs) : "?";
+    const confPct = probs ? Math.round(probs[pred] * 100) : 0;
+    const labelTxt = isOod ? "?" : String(pred);
+
+    // 1. Pill button
+    const pill = document.createElement("button");
+    pill.type = "button";
+    pill.className = `xray-digit-pill${i === activeDigitIdx ? " is-active" : ""}${isOod ? " is-ood" : ""}`;
+    pill.textContent = isOod ? `#${i + 1} → ? (OOD)` : `#${i + 1} → ${labelTxt} (${confPct}%)`;
+    pill.addEventListener("click", () => {
+      stopAutoPlay();
+      selectActiveDigit(i, true);
+    });
+    xrayPillsEl.appendChild(pill);
+
+    // 2. Mini 3-stage pipeline card: Input -> Conv1 Edges -> Conv2 Parts
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = `digit-flow-card${i === activeDigitIdx ? " is-active" : ""}`;
+
+    const head = document.createElement("div");
+    head.className = "digit-flow-card__head mono";
+    head.innerHTML = `<span>Digit #${i + 1}</span><span class="digit-flow-card__pred${isOod ? " is-ood" : ""}">${isOod ? "OOD ?" : `${labelTxt} · ${confPct}%`}</span>`;
+
+    const stages = document.createElement("div");
+    stages.className = "digit-flow-card__stages";
+
+    const cIn = document.createElement("canvas");
+    cIn.width = 28;
+    cIn.height = 28;
+    const c1 = document.createElement("canvas");
+    c1.width = 28;
+    c1.height = 28;
+    const c2 = document.createElement("canvas");
+    c2.width = 28;
+    c2.height = 28;
+
+    if (XRAY) {
+      XRAY.renderGrayDigit(cIn, batch.processed[i].img01);
+      XRAY.renderColoredDecomposition(c1, batch.processed[i].img01, batch.conv1All, 28, i);
+      XRAY.renderColoredDecomposition(c2, batch.processed[i].img01, batch.conv3All || batch.conv2All, 14, i);
+    }
+
+    const a1 = document.createElement("span");
+    a1.className = "digit-flow-card__arrow mono";
+    a1.textContent = "→";
+    const a2 = document.createElement("span");
+    a2.className = "digit-flow-card__arrow mono";
+    a2.textContent = "→";
+
+    stages.append(cIn, a1, c1, a2, c2);
+    card.append(head, stages);
+    card.addEventListener("click", () => {
+      stopAutoPlay();
+      selectActiveDigit(i, true);
+    });
+    xrayFlowStripEl.appendChild(card);
+  }
+}
+
+function updateActiveDigitViews(batch, runOccNow = false) {
+  const N = batch.processed.length;
+  if (N === 0) return;
+  if (activeDigitIdx >= N) activeDigitIdx = N - 1;
+
+  drawBoundingBoxes(segmentedDigits);
+  renderSegmentedStrip(segmentedDigits, batch.processed[activeDigitIdx].img01);
+  renderAllDigitsFlowStrip(batch);
+
+  const baseProbsActive = batch.baseProbsAll ? batch.baseProbsAll[activeDigitIdx] : new Float32Array(10);
+  const hardProbsActive = batch.hardProbsAll ? batch.hardProbsAll[activeDigitIdx] : null;
+
+  if (batch.baseProbsAll) {
+    const bTop = argmax(baseProbsActive);
+    document.getElementById("base-digit").textContent = String(bTop);
+    document.getElementById("base-conf").textContent = `Confidence: ${(baseProbsActive[bTop] * 100).toFixed(1)}%`;
+    document.getElementById("base-entropy").textContent = `Entropy: ${shannonEntropy(baseProbsActive).toFixed(2)}`;
+  }
+
+  let activeWinClass = argmax(baseProbsActive);
+  let activeWinProb = baseProbsActive[activeWinClass];
+  let isOod = false;
+
+  if (hardProbsActive && batch.oodScoresAll) {
+    const hTop = argmax(hardProbsActive);
+    const oodVal = batch.oodScoresAll[activeDigitIdx];
+    isOod = oodVal >= oodThreshold;
+    activeWinClass = hTop;
+    activeWinProb = hardProbsActive[hTop];
+
+    document.getElementById("hard-card").classList.toggle("is-ood", isOod);
+    document.getElementById("hard-digit").textContent = isOod ? "?" : String(hTop);
+    document.getElementById("hard-conf").textContent = isOod
+      ? `Rejected (top ${hTop}: ${(hardProbsActive[hTop] * 100).toFixed(1)}%)`
+      : `Calibrated: ${(hardProbsActive[hTop] * 100).toFixed(1)}%`;
+
+    const badge = document.getElementById("hard-ood-badge");
+    badge.classList.toggle("is-alert", isOod);
+    badge.textContent = isOod
+      ? `Not a digit · OOD ${(oodVal * 100).toFixed(0)}%`
+      : `In-distribution · OOD ${(oodVal * 100).toFixed(0)}%`;
+    document.getElementById("hard-ood-fill").style.transform = `scaleX(${Math.min(1, Math.max(0, oodVal)).toFixed(4)})`;
+
+    renderFeatureMaps(conv1Canvases, batch.conv1All, 28, activeDigitIdx);
+    renderFeatureMaps(conv2Canvases, batch.conv2All, 14, activeDigitIdx);
+    if (batch.conv3All) {
+      renderFeatureMaps(conv3Canvases, batch.conv3All, 14, activeDigitIdx);
+    }
+  }
+
+  // Dual 0-9 probability bars (GPU-composited scaleX)
+  for (let d = 0; d < 10; d++) {
+    const bp = baseProbsActive[d];
+    const hp = hardProbsActive ? hardProbsActive[d] : 0;
+    probRows[d].baseFill.style.transform = `scaleX(${Math.min(1, Math.max(0, bp)).toFixed(4)})`;
+    probRows[d].hardFill.style.transform = `scaleX(${Math.min(1, Math.max(0, hp)).toFixed(4)})`;
+    probRows[d].pct.textContent = hardProbsActive
+      ? `${(bp * 100).toFixed(0)}% / ${(hp * 100).toFixed(0)}%`
+      : `${(bp * 100).toFixed(1)}% / —`;
+    probRows[d].row.classList.toggle("is-top", d === activeWinClass);
+  }
+
+  // 3Blue1Brown decomposition strip & 6-layer HardenedCNN neural network graph
+  const activeImg = batch.processed[activeDigitIdx].img01;
+  const activeProbs = hardProbsActive || baseProbsActive;
+  const predLabel = isOod ? "?" : String(argmax(activeProbs));
+  document.getElementById("xray-status").textContent = `Active digit #${activeDigitIdx + 1}/${N} → ${isOod ? "OOD (?)" : predLabel}`;
+
+  if (XRAY) {
+    if (decompInputCanvas) XRAY.renderGrayDigit(decompInputCanvas, activeImg);
+    if (decompConv1Canvas) XRAY.renderColoredDecomposition(decompConv1Canvas, activeImg, batch.conv1All, 28, activeDigitIdx);
+    if (decompConv2Canvas) XRAY.renderColoredDecomposition(decompConv2Canvas, activeImg, batch.conv2All, 14, activeDigitIdx);
+    if (decompConv3Canvas) XRAY.renderColoredDecomposition(decompConv3Canvas, activeImg, batch.conv3All || batch.conv2All, 14, activeDigitIdx);
+
+    if (nnGraph) {
+      const conv1Energy = XRAY.normalizeVector(batch.conv1EnergyAll, activeDigitIdx * 24, 24);
+      const conv2Energy = XRAY.normalizeVector(batch.conv2EnergyAll, activeDigitIdx * 24, 24);
+      const conv3Energy = XRAY.normalizeVector(batch.conv3EnergyAll, activeDigitIdx * 48, 48);
+      const embedding = XRAY.normalizeVector(batch.embeddingAll, activeDigitIdx * 64, 64);
+      nnGraph.setState({
+        img01: activeImg,
+        conv1Energy,
+        conv2Energy,
+        conv3Energy,
+        embedding,
+        probs: activeProbs,
+        isOod,
+        digitIdx: activeDigitIdx,
+        totalDigits: N,
+        predLabel,
+      });
+    }
+  }
+
+  // Multi-digit UMAP radar pins + active halo
+  if (batch.umapXYAll) {
+    const points = [];
+    for (let i = 0; i < N; i++) {
+      const pArr = batch.hardProbsAll[i];
+      const oodFlag = batch.oodScoresAll[i] >= oodThreshold;
+      points.push({
+        x: batch.umapXYAll[i * 2],
+        y: batch.umapXYAll[i * 2 + 1],
+        isOod: oodFlag,
+        label: oodFlag ? "?" : String(argmax(pArr)),
+        idx: i,
+      });
+    }
+    const curPt = points[activeDigitIdx];
+    document.getElementById("umap-coords").textContent = `#${activeDigitIdx + 1}: (${curPt.x.toFixed(2)}, ${curPt.y.toFixed(2)})`;
+    renderUmapPoints(points, activeDigitIdx);
+  }
+
+  if (runOccNow) {
+    runBatchedOcclusion(
+      batch.processed[activeDigitIdx].img01,
+      batch.processed[activeDigitIdx].norm,
+      activeWinClass,
+      activeWinProb
+    );
+  }
+}
+
+function selectActiveDigit(idx, withOcclusion = true) {
+  if (!lastBatchResult || idx < 0 || idx >= lastBatchResult.processed.length) return;
+  activeDigitIdx = idx;
+  updateActiveDigitViews(lastBatchResult, withOcclusion);
 }
 
 async function runBatchedOcclusion(img01, normTensor, targetClass, baseWinProb) {
@@ -602,6 +861,7 @@ async function scheduleInference(withOcclusion = false) {
     });
 
     if (segmentedDigits.length === 0) {
+      lastBatchResult = null;
       overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
       renderSegmentedStrip([], null);
       resetReadouts();
@@ -620,17 +880,22 @@ async function scheduleInference(withOcclusion = false) {
       batchData.set(processed[i].norm, i * 784);
     }
 
-    drawBoundingBoxes(segmentedDigits);
-    renderSegmentedStrip(segmentedDigits, processed[activeDigitIdx].img01);
-    document.getElementById("xray-status").textContent = `Active Digit #${activeDigitIdx + 1}/${N}`;
-
     const inputTensor = new ort.Tensor("float32", batchData, [N, 1, 28, 28]);
 
-    let baseProbsActive = new Float32Array(10);
-    let hardProbsActive = null;
+    let baseProbsAll = null;
+    let hardProbsAll = null;
+    let oodScoresAll = null;
+    let umapXYAll = null;
+    let conv1All = null;
+    let conv2All = null;
+    let conv3All = null;
+    let conv1EnergyAll = null;
+    let conv2EnergyAll = null;
+    let conv3EnergyAll = null;
+    let embeddingAll = null;
     let totalMs = 0;
 
-    // 1. Run BaselineCNN
+    // 1. Run BaselineCNN across all N digits
     if (baseSession) {
       const t0 = performance.now();
       const baseOut = await baseSession.run({ [baseSession.inputNames[0]]: inputTensor });
@@ -638,24 +903,18 @@ async function scheduleInference(withOcclusion = false) {
       totalMs += bMs;
 
       const logits = baseOut[baseSession.outputNames[0]].data;
+      baseProbsAll = [];
       let decoded = "";
       for (let i = 0; i < N; i++) {
         const p = softmax(logits, i * 10, 10);
+        baseProbsAll.push(p);
         decoded += String(argmax(p));
-        if (i === activeDigitIdx) baseProbsActive = p;
       }
-      const bTop = argmax(baseProbsActive);
       document.getElementById("decoded-base").textContent = decoded;
-      document.getElementById("base-digit").textContent = String(bTop);
-      document.getElementById("base-conf").textContent = `Conf: ${(baseProbsActive[bTop] * 100).toFixed(1)}%`;
-      document.getElementById("base-entropy").textContent = `Entropy: ${shannonEntropy(baseProbsActive).toFixed(2)}`;
       document.getElementById("base-ms").textContent = `${bMs.toFixed(1)} ms`;
     }
 
-    // 2. Run Hardened GlassBox multi-output ONNX
-    let activeWinClass = argmax(baseProbsActive);
-    let activeWinProb = baseProbsActive[activeWinClass];
-
+    // 2. Run Hardened GlassBox multi-output ONNX across all N digits
     if (hardSession) {
       const t0 = performance.now();
       const hOut = await hardSession.run({ [hardSession.inputNames[0]]: inputTensor });
@@ -663,74 +922,48 @@ async function scheduleInference(withOcclusion = false) {
       totalMs += hMs;
 
       const calProbs = hOut.calibrated_probs.data;
-      const oodScores = hOut.ood_score.data;
-      const umapXY = hOut.umap_xy.data;
-      const conv1 = hOut.conv1_top8.data;
-      const conv2 = hOut.conv2_top8.data;
+      oodScoresAll = hOut.ood_score.data;
+      umapXYAll = hOut.umap_xy.data;
+      conv1All = hOut.conv1_top8.data;
+      conv2All = hOut.conv2_top8.data;
+      conv3All = hOut.conv3_top8 ? hOut.conv3_top8.data : null;
+      conv1EnergyAll = hOut.conv1_energy ? hOut.conv1_energy.data : null;
+      conv2EnergyAll = hOut.conv2_energy ? hOut.conv2_energy.data : null;
+      conv3EnergyAll = hOut.conv3_energy ? hOut.conv3_energy.data : null;
+      embeddingAll = hOut.embedding ? hOut.embedding.data : null;
 
+      hardProbsAll = [];
       let decoded = "";
       for (let i = 0; i < N; i++) {
         const slice = calProbs.subarray(i * 10, i * 10 + 10);
-        const isOod = oodScores[i] >= oodThreshold;
+        hardProbsAll.push(slice);
+        const isOod = oodScoresAll[i] >= oodThreshold;
         decoded += isOod ? "?" : String(argmax(slice));
-        if (i === activeDigitIdx) hardProbsActive = slice;
       }
 
-      const hTop = argmax(hardProbsActive);
-      const oodVal = oodScores[activeDigitIdx];
-      const isOod = oodVal >= oodThreshold;
-      activeWinClass = hTop;
-      activeWinProb = hardProbsActive[hTop];
-
       document.getElementById("decoded-hard").textContent = decoded;
-      document.getElementById("hard-card").classList.toggle("is-ood", isOod);
-      document.getElementById("hard-digit").textContent = isOod ? "?" : String(hTop);
-      document.getElementById("hard-conf").textContent = isOod
-        ? `Rejected (top ${hTop}: ${(hardProbsActive[hTop] * 100).toFixed(1)}%)`
-        : `Calibrated: ${(hardProbsActive[hTop] * 100).toFixed(1)}%`;
       document.getElementById("hard-ms").textContent = `${hMs.toFixed(1)} ms`;
-
-      const badge = document.getElementById("hard-ood-badge");
-      badge.classList.toggle("is-alert", isOod);
-      badge.textContent = isOod
-        ? `NOT A DIGIT · OOD ${(oodVal * 100).toFixed(0)}%`
-        : `In-Distribution · OOD ${(oodVal * 100).toFixed(0)}%`;
-      document.getElementById("hard-ood-fill").style.width = `${Math.min(100, oodVal * 100).toFixed(1)}%`;
-
-      // Update crisp conv1 (28x28) & conv2 (14x14) X-Ray maps
-      renderFeatureMaps(conv1Canvases, conv1, 28, activeDigitIdx);
-      renderFeatureMaps(conv2Canvases, conv2, 14, activeDigitIdx);
-
-      // Move live Parametric UMAP cursor
-      const ux = umapXY[activeDigitIdx * 2];
-      const uy = umapXY[activeDigitIdx * 2 + 1];
-      document.getElementById("umap-coords").textContent = `(${ux.toFixed(2)}, ${uy.toFixed(2)})`;
-      renderUmapCursor([ux, uy], isOod);
     }
 
     document.getElementById("latency-readout").textContent = `${totalMs.toFixed(2)} ms`;
     document.getElementById("hero-latency").textContent = `${totalMs.toFixed(1)} ms`;
 
-    // Update dual 0-9 probability bars
-    for (let d = 0; d < 10; d++) {
-      const bp = baseProbsActive[d] * 100;
-      const hp = hardProbsActive ? hardProbsActive[d] * 100 : 0;
-      probRows[d].baseFill.style.width = `${bp.toFixed(1)}%`;
-      probRows[d].hardFill.style.width = `${hp.toFixed(1)}%`;
-      probRows[d].pct.textContent = hardProbsActive
-        ? `${bp.toFixed(0)}% / ${hp.toFixed(0)}%`
-        : `${bp.toFixed(1)}% / —`;
-      probRows[d].row.classList.toggle("is-top", d === activeWinClass);
-    }
+    lastBatchResult = {
+      processed,
+      baseProbsAll,
+      hardProbsAll,
+      oodScoresAll,
+      umapXYAll,
+      conv1All,
+      conv2All,
+      conv3All,
+      conv1EnergyAll,
+      conv2EnergyAll,
+      conv3EnergyAll,
+      embeddingAll,
+    };
 
-    if (runOccNow) {
-      await runBatchedOcclusion(
-        processed[activeDigitIdx].img01,
-        processed[activeDigitIdx].norm,
-        activeWinClass,
-        activeWinProb
-      );
-    }
+    updateActiveDigitViews(lastBatchResult, runOccNow);
   } catch (err) {
     console.error("Studio inference error:", err);
   } finally {
@@ -763,8 +996,26 @@ function prerenderUmapAtlas() {
   umapStaticCanvas.height = mainCanvas.height;
   const ctx = umapStaticCanvas.getContext("2d");
 
-  ctx.fillStyle = "#050811";
+  ctx.fillStyle = "#0f0f10";
   ctx.fillRect(0, 0, umapStaticCanvas.width, umapStaticCanvas.height);
+
+  // Subtle muted coordinate grid
+  ctx.strokeStyle = "rgba(237, 237, 237, 0.04)";
+  ctx.lineWidth = 1;
+  for (let gx = 1; gx < 6; gx++) {
+    const xPos = Math.round((umapStaticCanvas.width / 6) * gx) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(xPos, 0);
+    ctx.lineTo(xPos, umapStaticCanvas.height);
+    ctx.stroke();
+  }
+  for (let gy = 1; gy < 4; gy++) {
+    const yPos = Math.round((umapStaticCanvas.height / 4) * gy) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(0, yPos);
+    ctx.lineTo(umapStaticCanvas.width, yPos);
+    ctx.stroke();
+  }
 
   const sumsX = new Float64Array(10);
   const sumsY = new Float64Array(10);
@@ -789,8 +1040,8 @@ function prerenderUmapAtlas() {
     }
   }
 
-  // Highlight MNIST test mistakes on top in bright red!
-  ctx.fillStyle = "#fb7185";
+  // Highlight MNIST test mistakes on top in toned semantic red
+  ctx.fillStyle = "#e5484d";
   for (let i = 0; i < atlasData.count; i++) {
     if (atlasData.true[i] !== atlasData.pred[i]) {
       const { cx, cy } = mapUmapToCanvas(
@@ -800,85 +1051,115 @@ function prerenderUmapAtlas() {
         umapStaticCanvas.height
       );
       ctx.beginPath();
-      ctx.arc(cx, cy, 2.6, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 2.4, 0, Math.PI * 2);
       ctx.fill();
     }
   }
 
   // Crisp digit cluster labels at class centroids
-  ctx.font = '700 13px "JetBrains Mono", monospace';
+  ctx.font = '500 12px "IBM Plex Mono", monospace';
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   for (let d = 0; d < 10; d++) {
     if (counts[d] === 0) continue;
     const mx = sumsX[d] / counts[d];
     const my = sumsY[d] / counts[d];
-    ctx.fillStyle = "rgba(5, 8, 17, 0.78)";
+    ctx.fillStyle = "rgba(15, 15, 16, 0.84)";
     ctx.beginPath();
     ctx.arc(mx, my, 10, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = "#f8fafc";
+    ctx.fillStyle = "#ededed";
     ctx.fillText(String(d), mx, my + 0.5);
   }
 }
 
-function renderUmapCursor(xy, isOod) {
+function renderUmapPoints(points, activeIdx) {
   const canvas = document.getElementById("umap-canvas");
   const ctx = canvas.getContext("2d");
 
   if (umapStaticCanvas) {
     ctx.drawImage(umapStaticCanvas, 0, 0);
   } else {
-    ctx.fillStyle = "#050811";
+    ctx.fillStyle = "#0f0f10";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = "#64748b";
-    ctx.font = '12px "JetBrains Mono", monospace';
+    ctx.fillStyle = "#85858b";
+    ctx.font = '12px "IBM Plex Mono", monospace';
     ctx.textAlign = "center";
     ctx.fillText("Run calibrate_and_umap.py to load 10k UMAP", canvas.width / 2, canvas.height / 2);
     return;
   }
 
-  if (!xy || !atlasData) return;
+  if (!points || points.length === 0 || !atlasData) return;
 
-  const { cx, cy } = mapUmapToCanvas(xy[0], xy[1], canvas.width, canvas.height);
+  const mapped = points.map((pt) => ({
+    ...pt,
+    ...mapUmapToCanvas(pt.x, pt.y, canvas.width, canvas.height),
+  }));
+
   ctx.save();
-  // Outer glow ring
-  ctx.beginPath();
-  ctx.arc(cx, cy, isOod ? 14 : 11, 0, Math.PI * 2);
-  ctx.fillStyle = isOod ? "rgba(245, 158, 11, 0.28)" : "rgba(56, 189, 248, 0.3)";
-  ctx.fill();
 
-  ctx.beginPath();
-  ctx.arc(cx, cy, isOod ? 8 : 6, 0, Math.PI * 2);
-  ctx.strokeStyle = isOod ? "#fbbf24" : "#ffffff";
-  ctx.lineWidth = 2.2;
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.arc(cx, cy, 3.2, 0, Math.PI * 2);
-  ctx.fillStyle = isOod ? "#fb7185" : "#38bdf8";
-  ctx.fill();
-
-  if (isOod) {
-    ctx.font = '700 10px "JetBrains Mono", monospace';
-    ctx.fillStyle = "#fde68a";
-    ctx.textAlign = "center";
-    ctx.fillText("OOD", cx, Math.max(14, cy - 16));
+  // Connect multi-digit sequence (#1 -> #2 -> ...) with a subtle dashed trajectory
+  if (mapped.length > 1) {
+    ctx.beginPath();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = "rgba(237, 237, 237, 0.36)";
+    ctx.lineWidth = 1.25;
+    mapped.forEach((m, i) => {
+      if (i === 0) ctx.moveTo(m.cx, m.cy);
+      else ctx.lineTo(m.cx, m.cy);
+    });
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
+
+  // Draw inactive pins first, then active digit pin on top
+  const drawOrder = mapped
+    .map((m, i) => ({ m, i }))
+    .sort((a, b) => (a.i === activeIdx ? 1 : b.i === activeIdx ? -1 : a.i - b.i));
+
+  drawOrder.forEach(({ m, i }) => {
+    const isAct = i === activeIdx;
+    const r = isAct ? (m.isOod ? 13 : 11) : 6;
+
+    ctx.beginPath();
+    ctx.arc(m.cx, m.cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = m.isOod
+      ? isAct
+        ? "rgba(229, 169, 60, 0.28)"
+        : "rgba(229, 169, 60, 0.18)"
+      : isAct
+        ? "rgba(71, 168, 255, 0.28)"
+        : "rgba(71, 168, 255, 0.16)";
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(m.cx, m.cy, isAct ? 7 : 4.2, 0, Math.PI * 2);
+    ctx.strokeStyle = m.isOod ? "#e5a93c" : isAct ? "#ededed" : "rgba(237, 237, 237, 0.7)";
+    ctx.lineWidth = isAct ? 2 : 1.2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(m.cx, m.cy, isAct ? 3 : 2, 0, Math.PI * 2);
+    ctx.fillStyle = m.isOod ? "#e5484d" : "#47a8ff";
+    ctx.fill();
+
+    ctx.font = `${isAct ? "600" : "500"} ${isAct ? 10 : 9}px "IBM Plex Mono", monospace`;
+    ctx.fillStyle = m.isOod ? "#e5a93c" : isAct ? "#ededed" : "#a1a1a6";
+    ctx.textAlign = "center";
+    const tag = isAct && m.isOod ? `#${i + 1} OOD` : `#${i + 1}:${m.label}`;
+    ctx.fillText(tag, m.cx, Math.max(12, m.cy - (isAct ? 14 : 9)));
+  });
+
   ctx.restore();
 }
 
 // ---------------------------------------------------------------------------
-// 7. Interactive Clickable 10x10 Confusion Matrix & Mistake Gallery
+// 7. Synchronized Dual 10x10 Confusion Matrix & Side-by-Side Mistake Galleries
 // ---------------------------------------------------------------------------
-let activeCmFilter = null; // { actual, pred } | null
+let activeCmFilter = { actual: null, pred: null };
+let activeDiffMode = "all"; // "all" | "both" | "unique"
 
-function renderConfusionMatrixAndMistakes(filterActual, filterPred) {
-  if (!atlasData) return;
-  activeCmFilter = filterActual !== null ? { actual: filterActual, pred: filterPred } : null;
-
-  const container = document.getElementById("cm-container");
-  const cm = atlasData.confusion_matrix;
+function buildConfusionTableHtml(cm, diagBg, diagColor, filterActual, filterPred) {
   let maxErr = 1;
   for (let r = 0; r < 10; r++) {
     for (let c = 0; c < 10; c++) {
@@ -897,67 +1178,149 @@ function renderConfusionMatrixAndMistakes(filterActual, filterPred) {
       const isDiag = r === c;
       const isSelected = filterActual === r && filterPred === c;
       const bg = isDiag
-        ? "rgba(56, 189, 248, 0.14)"
+        ? diagBg
         : val > 0
-          ? `rgba(251, 113, 133, ${(0.18 + 0.72 * (val / maxErr)).toFixed(2)})`
-          : "rgba(148, 163, 184, 0.05)";
-      const color = isDiag ? "#7dd3fc" : val > 0 ? "#fff1f2" : "#475569";
+          ? `rgba(229, 72, 77, ${(0.16 + 0.62 * (val / maxErr)).toFixed(2)})`
+          : "rgba(237, 237, 237, 0.03)";
+      const color = isDiag ? diagColor : val > 0 ? "#ededed" : "#55555a";
       html += `<td class="cm-cell${isSelected ? " is-active" : ""}" data-r="${r}" data-c="${c}" style="background:${bg};color:${color}">${val}</td>`;
     }
     html += "</tr>";
   }
   html += "</tbody></table>";
-  container.innerHTML = html;
+  return html;
+}
 
-  container.querySelectorAll(".cm-cell").forEach((cell) => {
-    cell.addEventListener("click", () => {
-      const r = Number(cell.dataset.r);
-      const c = Number(cell.dataset.c);
-      if (r === c) {
-        renderConfusionMatrixAndMistakes(null, null);
-      } else {
-        renderConfusionMatrixAndMistakes(r, c);
-      }
-    });
-  });
-
-  // Filter mistakes sorted by highest wrong confidence
-  const filtered = atlasData.mistakes.filter(
-    (m) =>
-      (filterActual === null || m.true === filterActual) &&
-      (filterPred === null || m.pred === filterPred)
-  );
-
-  document.getElementById("mistake-title").textContent =
-    filterActual !== null
-      ? `Mistakes: Actual ${filterActual} → Predicted ${filterPred}`
-      : `Highest-Confidence Test Mistakes (${atlasData.mistakes.length} total)`;
-  document.getElementById("mistake-count").textContent = `${filtered.length} shown`;
-
-  const grid = document.getElementById("mistake-grid");
-  grid.innerHTML = "";
-  if (filtered.length === 0) {
-    grid.innerHTML =
-      '<div class="mono" style="grid-column:1/-1;color:var(--muted);font-size:0.82rem;">Zero mistakes in this cell!</div>';
+function renderMistakeCards(gridEl, mistakes, otherShortLabel) {
+  gridEl.innerHTML = "";
+  if (mistakes.length === 0) {
+    gridEl.innerHTML =
+      '<div class="empty-note mono" style="grid-column:1/-1;">No mistakes match this filter</div>';
     return;
   }
 
-  filtered.forEach((m) => {
+  mistakes.forEach((m) => {
     const card = document.createElement("div");
     card.className = "mistake-card";
+    const hasOther = typeof m.other_pred === "number";
+    const otherBadge = hasOther
+      ? `<div class="mistake-card__other ${m.both_wrong ? "is-shared" : "is-fixed"} mono">${otherShortLabel} ${m.other_pred} · ${m.both_wrong ? "miss" : "ok"}</div>`
+      : "";
     card.innerHTML = `
       <img src="data:image/png;base64,${m.png}" alt="MNIST #${m.index}" />
       <div class="mistake-card__meta mono">
         <div>#${m.index}</div>
         <div><strong>P:${m.pred}</strong> (${(m.conf * 100).toFixed(0)}%) · T:${m.true}</div>
+        ${otherBadge}
       </div>
     `;
-    grid.appendChild(card);
+    gridEl.appendChild(card);
+  });
+}
+
+function renderConfusionMatrixAndMistakes(filterActual, filterPred) {
+  if (!atlasData) return;
+  activeCmFilter = { actual: filterActual, pred: filterPred };
+
+  const filterLabelEl = document.getElementById("cm-active-filter");
+  filterLabelEl.textContent =
+    filterActual !== null
+      ? `Filter: actual ${filterActual} → pred ${filterPred}`
+      : "Filter: all pairs";
+
+  const baseData = atlasData.baseline || null;
+  if (baseData && baseData.diff_summary) {
+    const ds = baseData.diff_summary;
+    document.getElementById("pill-both").textContent = `Both wrong (${ds.both_wrong})`;
+    document.getElementById("pill-unique").textContent =
+      `Model-specific (${ds.only_baseline_wrong} base / ${ds.only_hardened_wrong} hard)`;
+  }
+
+  const filterList = (list) =>
+    list.filter((m) => {
+      if (filterActual !== null && m.true !== filterActual) return false;
+      if (filterPred !== null && m.pred !== filterPred) return false;
+      if (activeDiffMode === "both" && !m.both_wrong) return false;
+      if (activeDiffMode === "unique" && m.both_wrong) return false;
+      return true;
+    });
+
+  // Render Hardened Column (Right)
+  document.getElementById("hard-atlas-stats").textContent =
+    `Accuracy ${atlasData.test_acc.toFixed(2)}% · ECE ${atlasData.test_ece.toFixed(4)} · ${atlasData.mistakes.length} mistakes`;
+  const hardCmEl = document.getElementById("hard-cm-container");
+  hardCmEl.innerHTML = buildConfusionTableHtml(
+    atlasData.confusion_matrix,
+    "rgba(71, 168, 255, 0.14)",
+    "#47a8ff",
+    filterActual,
+    filterPred
+  );
+  const hardFiltered = filterList(atlasData.mistakes);
+  document.getElementById("hard-mistake-count").textContent = `${hardFiltered.length} shown`;
+  document.getElementById("hard-mistake-title").textContent =
+    filterActual !== null
+      ? `Hardened: actual ${filterActual} → pred ${filterPred}`
+      : "Highest-confidence hardened mistakes";
+  renderMistakeCards(document.getElementById("hard-mistake-grid"), hardFiltered, "Base");
+
+  // Render Baseline Column (Left)
+  const baseCmEl = document.getElementById("base-cm-container");
+  if (baseData) {
+    document.getElementById("base-atlas-stats").textContent =
+      `Accuracy ${baseData.test_acc.toFixed(2)}% · ECE ${baseData.test_ece.toFixed(4)} · ${baseData.mistakes.length} mistakes`;
+    baseCmEl.innerHTML = buildConfusionTableHtml(
+      baseData.confusion_matrix,
+      "rgba(217, 155, 38, 0.15)",
+      "#d99b26",
+      filterActual,
+      filterPred
+    );
+    const baseFiltered = filterList(baseData.mistakes);
+    document.getElementById("base-mistake-count").textContent = `${baseFiltered.length} shown`;
+    document.getElementById("base-mistake-title").textContent =
+      filterActual !== null
+        ? `Baseline: actual ${filterActual} → pred ${filterPred}`
+        : "Highest-confidence baseline mistakes";
+    renderMistakeCards(document.getElementById("base-mistake-grid"), baseFiltered, "Hard");
+  } else {
+    document.getElementById("base-atlas-stats").textContent =
+      "Re-run calibrate_and_umap.py to include baseline mistakes";
+    baseCmEl.innerHTML = '<div class="empty-note mono">Baseline data not in test_atlas.json</div>';
+  }
+
+  // Bind synchronized cell click handlers across BOTH matrices
+  [baseCmEl, hardCmEl].forEach((container) => {
+    container.querySelectorAll(".cm-cell").forEach((cell) => {
+      cell.addEventListener("click", () => {
+        const r = Number(cell.dataset.r);
+        const c = Number(cell.dataset.c);
+        if (r === c || (activeCmFilter.actual === r && activeCmFilter.pred === c)) {
+          renderConfusionMatrixAndMistakes(null, null);
+        } else {
+          renderConfusionMatrixAndMistakes(r, c);
+        }
+      });
+    });
   });
 }
 
 document.getElementById("cm-reset-btn").addEventListener("click", () => {
+  activeDiffMode = "all";
+  document.querySelectorAll(".atlas-pill").forEach((p) => {
+    p.classList.toggle("is-active", p.dataset.diff === "all");
+  });
   renderConfusionMatrixAndMistakes(null, null);
+});
+
+document.querySelectorAll(".atlas-pill").forEach((pill) => {
+  pill.addEventListener("click", () => {
+    activeDiffMode = pill.dataset.diff || "all";
+    document.querySelectorAll(".atlas-pill").forEach((p) => {
+      p.classList.toggle("is-active", p === pill);
+    });
+    renderConfusionMatrixAndMistakes(activeCmFilter.actual, activeCmFilter.pred);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -983,6 +1346,7 @@ function strokeLine(a, b) {
 }
 
 drawCanvas.addEventListener("pointerdown", (e) => {
+  stopAutoPlay();
   drawCanvas.setPointerCapture(e.pointerId);
   isDrawing = true;
   hasInk = true;
@@ -1142,6 +1506,26 @@ function drawPreset(name) {
 document.querySelectorAll("[data-preset]").forEach((btn) => {
   btn.addEventListener("click", () => drawPreset(btn.getAttribute("data-preset")));
 });
+
+if (xrayPlayBtn) {
+  xrayPlayBtn.addEventListener("click", () => {
+    if (autoPlayTimer) {
+      stopAutoPlay();
+      return;
+    }
+    if (!lastBatchResult || lastBatchResult.processed.length <= 1) return;
+    xrayPlayBtn.innerHTML = PAUSE_ICON_HTML;
+    xrayPlayBtn.classList.add("btn--primary");
+    autoPlayTimer = setInterval(() => {
+      if (!lastBatchResult || lastBatchResult.processed.length <= 1) {
+        stopAutoPlay();
+        return;
+      }
+      const nextIdx = (activeDigitIdx + 1) % lastBatchResult.processed.length;
+      selectActiveDigit(nextIdx, true);
+    }, 1350);
+  });
+}
 
 // ---------------------------------------------------------------------------
 // 9. Boot

@@ -3,32 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>DigitScope — Glass-Box CNN &amp; Domain-Shift Studio</title>
+    <title>DigitScope — CNN Inspection &amp; Domain-Shift Bench</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./styles.css?v=unslop1" />
   </head>
   <body class="intro-active">
-    <!-- 3-Second MNIST Paper-Tube Free-Fall Intro -->
+    <!-- 3-Second MNIST Paper-Tube Free-Fall Intro (animation preserved, HUD simplified) -->
     <div class="intro-overlay" id="intro-overlay" aria-label="DigitScope MNIST paper tunnel intro">
       <canvas id="intro-canvas"></canvas>
       <div class="intro-vignette" aria-hidden="true"></div>
       <div class="intro-hud">
-        <div class="intro-hud__badge mono">Entering Dataset</div>
         <h2 class="intro-hud__title">DigitScope</h2>
-        <div class="intro-hud__counter mono" id="intro-sample-counter">
-          0 / 60,000 MNIST SHEETS
-        </div>
-        <div class="intro-hud__bar">
-          <div class="intro-hud__bar-fill" id="intro-progress-fill"></div>
-        </div>
       </div>
-      <button class="intro-skip mono" id="intro-skip-btn" type="button">
-        Skip · Esc
+      <button class="intro-skip" id="intro-skip-btn" type="button">
+        <span>Skip</span>
+        <kbd class="kbd">Esc</kbd>
       </button>
     </div>
 
@@ -37,126 +31,156 @@
     </div>
 
     <header class="topbar">
-      <a class="brand" href="#hero" data-scroll-to="#hero">
-        <span class="brand__dot"></span>
-        <span>DigitScope</span>
-      </a>
-      <nav class="topbar__links">
-        <a href="#lab" data-scroll-to="#lab">Glass-Box Lab</a>
-        <a href="#atlas" data-scroll-to="#atlas">Error Atlas</a>
-        <a href="./benchmark.html">Benchmark Collector</a>
-        <button class="topbar__btn" id="replay-intro-btn" type="button">Replay Intro</button>
-      </nav>
-      <div class="status-pill mono" id="model-status">
-        <span class="status-pill__dot"></span>
-        <span id="model-status-text">Loading ONNX models…</span>
+      <div class="topbar__inner">
+        <a class="brand" href="#hero" data-scroll-to="#hero">
+          <svg class="brand__mark" width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <rect x="2" y="2" width="3.5" height="3.5" rx="0.75" fill="currentColor" opacity="0.35" />
+            <rect x="7.25" y="2" width="3.5" height="3.5" rx="0.75" fill="currentColor" />
+            <rect x="12.5" y="2" width="3.5" height="3.5" rx="0.75" fill="currentColor" />
+            <rect x="2" y="7.25" width="3.5" height="3.5" rx="0.75" fill="currentColor" />
+            <rect x="7.25" y="7.25" width="3.5" height="3.5" rx="0.75" fill="var(--accent)" />
+            <rect x="12.5" y="7.25" width="3.5" height="3.5" rx="0.75" fill="currentColor" opacity="0.35" />
+            <rect x="2" y="12.5" width="3.5" height="3.5" rx="0.75" fill="currentColor" opacity="0.35" />
+            <rect x="7.25" y="12.5" width="3.5" height="3.5" rx="0.75" fill="currentColor" />
+            <rect x="12.5" y="12.5" width="3.5" height="3.5" rx="0.75" fill="currentColor" />
+          </svg>
+          <span>DigitScope</span>
+        </a>
+
+        <nav class="topbar__links" aria-label="Primary">
+          <a href="#lab" data-scroll-to="#lab">Studio</a>
+          <a href="#xray-panel" data-scroll-to="#xray-panel">Layer X-ray</a>
+          <a href="#atlas" data-scroll-to="#atlas">Error atlas</a>
+          <a href="./benchmark.html">Benchmark</a>
+          <button class="topbar__btn" id="replay-intro-btn" type="button">Replay intro</button>
+        </nav>
+
+        <div class="status-readout mono" id="model-status">
+          <span class="status-readout__dot" aria-hidden="true"></span>
+          <span id="model-status-text">Loading models</span>
+        </div>
       </div>
     </header>
 
-    <main>
-      <!-- HERO -->
+    <main class="page">
+      <!-- HERO: Asymmetric workbench header with tabular telemetry -->
       <section class="section hero" id="hero">
-        <div class="hero__eyebrow mono js-hero-reveal">
-          Glass-Box CNN · Multi-Output ONNX · 60 FPS Client-Side WASM
-        </div>
-        <h1 class="hero__title js-hero-reveal">
-          See inside a CNN at <span>60 FPS</span> — zero servers.
-        </h1>
-        <p class="hero__sub js-hero-reveal">
-          Draw a single digit, a multi-digit number like <code>2026</code>, or a smiley face.
-          Duel <code>BaselineCNN</code> against <code>HardenedCNN</code> side-by-side with live
-          conv feature maps, <code>28×28</code> stroke attribution, and a Parametric UMAP cursor
-          gliding across 10,000 test digits.
-        </p>
-        <div class="hero__actions js-hero-reveal">
-          <a class="btn btn--primary" href="#lab" data-scroll-to="#lab">
-            Launch Glass-Box Studio
-          </a>
-          <a class="btn" href="#atlas" data-scroll-to="#atlas">
-            Explore 10k Error Atlas
-          </a>
-        </div>
+        <div class="hero__grid">
+          <div class="hero__copy">
+            <h1 class="hero__title js-hero-reveal">
+              Inspect every layer of a digit CNN in the browser
+            </h1>
+            <p class="hero__sub js-hero-reveal">
+              Draw a single digit, a multi-digit number like <code>2026</code>, or a non-digit to
+              compare <code>BaselineCNN</code> and <code>HardenedCNN</code> live in WebAssembly with
+              feature maps, <code>28×28</code> occlusion, and a 10,000-digit UMAP map.
+            </p>
+            <div class="hero__actions js-hero-reveal">
+              <a class="btn btn--primary" href="#lab" data-scroll-to="#lab">
+                Open studio
+              </a>
+              <a class="btn" href="#atlas" data-scroll-to="#atlas">
+                Browse error atlas
+              </a>
+            </div>
+          </div>
 
-        <div class="hero__metrics">
-          <div class="metric-card js-hero-reveal">
-            <div class="metric-card__value mono" id="hero-mnist-acc">98.81% → 99.5%</div>
-            <div class="metric-card__label">MNIST Test Accuracy</div>
-          </div>
-          <div class="metric-card js-hero-reveal">
-            <div class="metric-card__value mono" id="hero-latency">&lt;3 ms</div>
-            <div class="metric-card__label">In-Browser WASM Latency</div>
-          </div>
-          <div class="metric-card js-hero-reveal">
-            <div class="metric-card__value mono">41.2% → 85.2%+</div>
-            <div class="metric-card__label">Real Freehand (300-Sample Benchmark)</div>
-          </div>
-          <div class="metric-card js-hero-reveal">
-            <div class="metric-card__value mono">Outlier Exposure</div>
-            <div class="metric-card__label">Entropy + Mahalanobis OOD Rejection</div>
+          <div class="hero__metrics js-hero-reveal" aria-label="Model benchmarks">
+            <div class="metric-card">
+              <div class="metric-card__label">MNIST test accuracy</div>
+              <div class="metric-card__value mono" id="hero-mnist-acc">98.81% / 98.44%</div>
+              <div class="metric-card__meta mono">Baseline vs. Hardened</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-card__label">In-browser inference</div>
+              <div class="metric-card__value mono" id="hero-latency">&lt;3.0 ms</div>
+              <div class="metric-card__meta mono">ONNX Runtime WASM</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-card__label">Freehand benchmark</div>
+              <div class="metric-card__value mono">41.2% → 85.2%</div>
+              <div class="metric-card__meta mono">300 real-world samples</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-card__label">Indexed test atlas</div>
+              <div class="metric-card__value mono">10,000</div>
+              <div class="metric-card__meta mono">Parametric UMAP + OOD</div>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- UNIFIED 3-PANEL GLASS-BOX STUDIO -->
+      <!-- UNIFIED GLASS-BOX STUDIO -->
       <section class="section" id="lab">
-        <div class="section__kicker mono js-reveal">Unified Interactive Workspace</div>
-        <h2 class="section__title js-reveal">Multi-Digit Canvas, Model Duel &amp; CNN X-Ray.</h2>
-        <p class="section__desc js-reveal">
-          Every stroke passes through exact 1998 MNIST center-of-mass framing &amp; horizontal
-          x-overlap merging (keeping two-stroke <code>4</code>/<code>5</code>/<code>7</code> unified)
-          and scores both ONNX graphs directly in your browser.
-        </p>
+        <div class="section__header js-reveal">
+          <div>
+            <h2 class="section__title">Interactive bench</h2>
+            <p class="section__desc">
+              Strokes pass through 1998 MNIST center-of-mass framing and horizontal overlap merging
+              (keeping two-stroke <code>4</code>, <code>5</code>, and <code>7</code> intact) before
+              scoring both ONNX models locally.
+            </p>
+          </div>
+          <div class="section__meta mono">6 layers · 10 ONNX outputs</div>
+        </div>
 
         <div class="studio-grid">
           <!-- LEFT: MULTI-DIGIT CANVAS + PREPROCESSING + DISTORTIONS -->
           <div class="panel js-reveal" data-lenis-prevent>
             <div class="panel__head">
-              <h3 class="panel__title">1. Multi-Digit Canvas</h3>
-              <button class="btn btn--sm" id="clear-btn" type="button">Clear</button>
+              <h3 class="panel__title">Multi-digit canvas</h3>
+              <button class="btn btn--sm" id="clear-btn" type="button">
+                <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 6h18" />
+                  <path d="M8 6V4h8v2" />
+                  <path d="M19 6l-1 14H6L5 6" />
+                </svg>
+                <span>Clear</span>
+              </button>
             </div>
 
             <div class="canvas-frame">
               <canvas id="draw-canvas" width="440" height="275"></canvas>
               <canvas id="box-overlay-canvas" width="440" height="275"></canvas>
-              <div class="canvas-hint" id="canvas-hint">Draw one digit or a number like 2026…</div>
+              <div class="canvas-hint" id="canvas-hint">Draw a digit or number</div>
             </div>
 
             <div class="controls">
               <label class="slider-wrap" for="brush-size">
                 <span>Brush</span>
                 <input id="brush-size" type="range" min="8" max="28" value="16" />
-                <span class="mono" id="brush-value">16px</span>
+                <span class="mono slider-val" id="brush-value">16px</span>
               </label>
             </div>
 
             <div class="subblock">
-              <div class="subblock__label mono"><span>1-Click Challenge Presets</span></div>
+              <div class="subblock__label">
+                <span>Challenge presets</span>
+              </div>
               <div class="presets__row">
                 <button class="btn btn--sm" type="button" data-preset="num2026">2026</button>
                 <button class="btn btn--sm" type="button" data-preset="tilted7">Tilted 7</button>
-                <button class="btn btn--sm" type="button" data-preset="offcenter6">Off-Center 6</button>
-                <button class="btn btn--sm" type="button" data-preset="twostroke5">Two-Stroke 5</button>
-                <button class="btn btn--sm" type="button" data-preset="smiley">Smiley Face</button>
+                <button class="btn btn--sm" type="button" data-preset="offcenter6">Off-center 6</button>
+                <button class="btn btn--sm" type="button" data-preset="twostroke5">Two-stroke 5</button>
+                <button class="btn btn--sm" type="button" data-preset="smiley">Smiley face</button>
                 <button class="btn btn--sm" type="button" data-preset="letterA">Letter A</button>
               </div>
             </div>
 
             <div class="subblock">
-              <div class="subblock__label mono">
-                <span>Segmented 28×28 Strip (click to inspect)</span>
-                <span id="seg-count">0 digits</span>
+              <div class="subblock__label">
+                <span>Segmented 28×28 strip</span>
+                <span class="mono" id="seg-count">0 digits</span>
               </div>
               <div class="seg-strip" id="seg-strip">
-                <span class="mono" style="font-size: 0.74rem; color: var(--muted)">
-                  Draw on canvas to see merged boxes &amp; MNIST framing…
-                </span>
+                <span class="empty-note mono">Draw above to segment</span>
               </div>
             </div>
 
             <div class="subblock">
-              <div class="subblock__label mono">
-                <span>Live Distortion Stress-Test</span>
-                <button class="btn btn--sm" id="reset-distort-btn" type="button">Reset</button>
+              <div class="subblock__label">
+                <span>Distortion stress-test</span>
+                <button class="btn btn--sm btn--ghost" id="reset-distort-btn" type="button">Reset</button>
               </div>
               <div class="distort-grid">
                 <label class="distort-row">
@@ -188,45 +212,45 @@
             </div>
           </div>
 
-          <!-- CENTER: LIVE MODEL DUEL -->
+          <!-- RIGHT: LIVE MODEL DUEL -->
           <div class="panel js-reveal">
             <div class="panel__head">
-              <h3 class="panel__title">2. Live Model Duel</h3>
-              <span class="mono" style="color: var(--muted); font-size: 0.78rem" id="latency-readout">
-                — ms
-              </span>
+              <h3 class="panel__title">Model duel</h3>
+              <span class="mono panel__meta" id="latency-readout">— ms</span>
             </div>
 
             <div class="decoded-banner">
               <div class="decoded-box">
-                <div class="decoded-box__lbl mono">Baseline Decoded Sequence</div>
-                <div class="decoded-box__val mono" id="decoded-base" style="color: #fde68a">—</div>
+                <div class="decoded-box__lbl">Baseline sequence</div>
+                <div class="decoded-box__val decoded-box__val--base mono" id="decoded-base">—</div>
               </div>
               <div class="decoded-box">
-                <div class="decoded-box__lbl mono">Hardened Decoded Sequence</div>
-                <div class="decoded-box__val mono" id="decoded-hard" style="color: #7dd3fc">—</div>
+                <div class="decoded-box__lbl">Hardened sequence</div>
+                <div class="decoded-box__val decoded-box__val--hard mono" id="decoded-hard">—</div>
               </div>
             </div>
 
             <div class="duel-cards">
               <div class="duel-card" id="base-card">
-                <div class="duel-card__head mono">
-                  <span>BaselineCNN</span>
-                  <span id="base-ms">— ms</span>
+                <div class="duel-card__head">
+                  <span class="duel-card__name"><i class="series-dot series-dot--base"></i>BaselineCNN</span>
+                  <span class="mono" id="base-ms">— ms</span>
                 </div>
                 <div class="duel-card__digit mono" id="base-digit">—</div>
-                <div class="duel-card__sub mono" id="base-conf">Conf: —</div>
+                <div class="duel-card__sub mono" id="base-conf">Confidence: —</div>
                 <div class="duel-card__sub mono" id="base-entropy">Entropy: —</div>
               </div>
 
               <div class="duel-card duel-card--hardened" id="hard-card">
-                <div class="duel-card__head mono">
-                  <span>HardenedCNN</span>
-                  <span id="hard-ms">— ms</span>
+                <div class="duel-card__head">
+                  <span class="duel-card__name"><i class="series-dot series-dot--hard"></i>HardenedCNN</span>
+                  <span class="mono" id="hard-ms">— ms</span>
                 </div>
                 <div class="duel-card__digit mono" id="hard-digit">—</div>
-                <div class="duel-card__sub mono" id="hard-conf">Waiting for hardened_glassbox.onnx</div>
-                <span class="ood-badge mono" id="hard-ood-badge">OOD: —</span>
+                <div class="duel-card__sub mono" id="hard-conf">Waiting for model</div>
+                <div class="ood-row">
+                  <span class="ood-badge mono" id="hard-ood-badge">OOD: —</span>
+                </div>
                 <div class="ood-meter">
                   <div class="ood-meter__track">
                     <div class="ood-meter__fill" id="hard-ood-fill"></div>
@@ -235,100 +259,204 @@
               </div>
             </div>
 
-            <div class="prob-legend mono">
-              <span><i class="legend-swatch" style="background: rgba(245, 158, 11, 0.8)"></i>Baseline</span>
-              <span><i class="legend-swatch" style="background: var(--accent)"></i>Hardened (Calibrated)</span>
+            <div class="prob-head">
+              <span class="prob-title">Class probabilities (0–9)</span>
+              <div class="prob-legend">
+                <span><i class="legend-swatch legend-swatch--base"></i>Baseline</span>
+                <span><i class="legend-swatch legend-swatch--hard"></i>Hardened</span>
+              </div>
             </div>
 
             <div class="prob-list" id="prob-list"></div>
           </div>
 
-          <!-- RIGHT: GLASS-BOX CNN X-RAY + 28x28 OCCLUSION + LIVE UMAP RADAR -->
-          <div class="panel js-reveal">
-            <div class="panel__head">
-              <h3 class="panel__title">3. Glass-Box X-Ray &amp; UMAP</h3>
-              <span class="mono" style="color: var(--muted); font-size: 0.74rem" id="xray-status">
-                Active Digit #1
+          <!-- FULL-WIDTH: GLASS-BOX NEURAL NETWORK X-RAY & MULTI-DIGIT UMAP -->
+          <div class="panel panel--xray-full js-reveal" id="xray-panel">
+            <div class="panel__head panel__head--wrap">
+              <div>
+                <h3 class="panel__title">Neural network X-ray &amp; UMAP atlas</h3>
+                <p class="panel__sub">
+                  Trace how each segmented digit decomposes into edge, curve, and loop activations
+                  across all six HardenedCNN layers.
+                </p>
+              </div>
+              <div class="panel__actions">
+                <span class="mono panel__status" id="xray-status">Active digit #1</span>
+                <button class="btn btn--sm" id="xray-play-btn" type="button">
+                  <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="6 4 20 12 6 20 6 4" />
+                  </svg>
+                  <span>Play all</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="xray-toolbar">
+              <div class="xray-digit-pills mono" id="xray-digit-pills"></div>
+            </div>
+
+            <div class="xray-all-digits-strip" id="xray-all-digits-strip">
+              <span class="empty-note mono">
+                Draw digits or choose <code>2026</code> to compare every digit pipeline
               </span>
             </div>
 
-            <div class="subblock" style="margin-top: 0; padding-top: 0; border-top: none">
-              <div class="subblock__label mono">
-                <span>conv1 Top-8 Edge Maps (28×28)</span>
-              </div>
-              <div class="xray-grid" id="conv1-grid"></div>
-            </div>
+            <div class="xray-main-grid">
+              <!-- LEFT: 5-Stage Decomposition Strip + Animated 6-Layer Network Graph -->
+              <div class="xray-stage">
+                <div class="decomp-strip">
+                  <div class="decomp-card">
+                    <canvas id="decomp-input" width="28" height="28"></canvas>
+                    <div class="decomp-card__title">Input (784)</div>
+                    <div class="decomp-card__sub mono">28×28</div>
+                  </div>
+                  <div class="decomp-card">
+                    <canvas id="decomp-conv1" width="28" height="28"></canvas>
+                    <div class="decomp-card__title">Conv1 edges</div>
+                    <div class="decomp-card__sub mono">24 @ 28×28</div>
+                  </div>
+                  <div class="decomp-card">
+                    <canvas id="decomp-conv2" width="28" height="28"></canvas>
+                    <div class="decomp-card__title">Conv2 + pool</div>
+                    <div class="decomp-card__sub mono">24 @ 14×14</div>
+                  </div>
+                  <div class="decomp-card">
+                    <canvas id="decomp-conv3" width="28" height="28"></canvas>
+                    <div class="decomp-card__title">Conv3 + pool</div>
+                    <div class="decomp-card__sub mono">48 @ 7×7</div>
+                  </div>
+                  <div class="decomp-card">
+                    <canvas id="occlusion-canvas" width="28" height="28"></canvas>
+                    <div class="decomp-card__title">Occlusion</div>
+                    <div class="decomp-card__sub mono" id="occlusion-ms">49× map</div>
+                  </div>
+                </div>
 
-            <div class="subblock">
-              <div class="subblock__label mono">
-                <span>conv2 Top-8 Loop/Corner Maps (14×14)</span>
-              </div>
-              <div class="xray-grid" id="conv2-grid"></div>
-            </div>
-
-            <div class="subblock">
-              <div class="subblock__label mono">
-                <span>28×28 Batched Patch Occlusion</span>
-                <span id="occlusion-ms">—</span>
-              </div>
-              <div class="occlusion-row">
-                <canvas id="occlusion-canvas" width="28" height="28"></canvas>
-                <div style="font-size: 0.78rem; color: var(--muted)">
-                  Erases 49 <code>4×4</code> patches in one batched ONNX call.
-                  <span style="color: var(--ok)">Green</span> ink pushes confidence up;
-                  <span style="color: var(--danger)">Red</span> ink pulls away from the winner.
+                <div class="nn-graph-wrap">
+                  <canvas id="nn-graph-canvas"></canvas>
                 </div>
               </div>
-            </div>
 
-            <div class="subblock">
-              <div class="subblock__label mono">
-                <span>Live 10,000-Digit Parametric UMAP Radar</span>
-                <span id="umap-coords">—</span>
+              <!-- RIGHT: Color-Keyed Feature Maps + Multi-Digit Live UMAP Map -->
+              <div class="xray-side">
+                <div class="subblock subblock--first">
+                  <div class="subblock__label">
+                    <span>Conv1 top-8 edge maps</span>
+                    <span class="mono">24 ch · 28×28</span>
+                  </div>
+                  <div class="xray-grid" id="conv1-grid"></div>
+                </div>
+
+                <div class="subblock">
+                  <div class="subblock__label">
+                    <span>Conv2 top-8 pooled maps</span>
+                    <span class="mono">24 ch · 14×14</span>
+                  </div>
+                  <div class="xray-grid" id="conv2-grid"></div>
+                </div>
+
+                <div class="subblock">
+                  <div class="subblock__label">
+                    <span>Conv3 top-8 loop maps</span>
+                    <span class="mono">48 ch · 14×14</span>
+                  </div>
+                  <div class="xray-grid" id="conv3-grid"></div>
+                </div>
+
+                <div class="subblock">
+                  <div class="subblock__label">
+                    <span>10,000-digit UMAP projection</span>
+                    <span class="mono" id="umap-coords">—</span>
+                  </div>
+                  <div class="umap-wrap">
+                    <canvas id="umap-canvas" width="440" height="275"></canvas>
+                  </div>
+                  <div class="umap-legend mono" id="umap-legend"></div>
+                </div>
               </div>
-              <div class="umap-wrap">
-                <canvas id="umap-canvas" width="440" height="300"></canvas>
-              </div>
-              <div class="umap-legend mono" id="umap-legend"></div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- BOTTOM DRAWER: INTERACTIVE CONFUSION MATRIX & MISTAKE GALLERY -->
+      <!-- DUAL ERROR ATLAS -->
       <section class="section" id="atlas">
-        <div class="section__kicker mono js-reveal">Data-Centric Error Explorer</div>
-        <h2 class="section__title js-reveal">Clickable Confusion Matrix &amp; Highest-Confidence Mistakes.</h2>
-        <p class="section__desc js-reveal">
-          Click any off-diagonal cell below (for example, <code>Actual 4 → Predicted 9</code>)
-          to inspect the exact MNIST test images where <code>HardenedCNN</code> was most confidently wrong.
-        </p>
+        <div class="section__header js-reveal">
+          <div>
+            <h2 class="section__title">10,000-digit error atlas</h2>
+            <p class="section__desc">
+              Compare every mistake made by <code>BaselineCNN</code> and <code>HardenedCNN</code>
+              on the same MNIST test set. Click any off-diagonal cell on either matrix to filter
+              both galleries together.
+            </p>
+          </div>
+        </div>
 
-        <div class="atlas-grid">
-          <div class="panel js-reveal">
+        <div class="atlas-toolbar js-reveal">
+          <div class="atlas-tabs" id="atlas-diff-pills" role="tablist">
+            <button class="atlas-pill is-active" type="button" data-diff="all">All mistakes</button>
+            <button class="atlas-pill" type="button" data-diff="both" id="pill-both">Both wrong (—)</button>
+            <button class="atlas-pill" type="button" data-diff="unique" id="pill-unique">Model-specific</button>
+          </div>
+          <div class="panel__actions">
+            <span class="mono panel__status" id="cm-active-filter">Filter: all pairs</span>
+            <button class="btn btn--sm" id="cm-reset-btn" type="button">Reset filter</button>
+          </div>
+        </div>
+
+        <div class="dual-atlas-grid">
+          <!-- LEFT: BASELINE ERROR ATLAS -->
+          <div class="panel panel--baseline-atlas js-reveal">
             <div class="panel__head">
-              <h3 class="panel__title">10×10 MNIST Test Confusion Matrix</h3>
-              <button class="btn btn--sm" id="cm-reset-btn" type="button">Show All Mistakes</button>
+              <div>
+                <h3 class="panel__title"><i class="series-dot series-dot--base"></i>BaselineCNN mistakes</h3>
+                <div class="mono panel__meta" id="base-atlas-stats">Loading baseline atlas</div>
+              </div>
+              <span class="mono panel__count" id="base-mistake-count">0 shown</span>
             </div>
-            <div id="cm-container" class="mono" style="color: var(--muted); font-size: 0.82rem">
-              Export <code>web/models/test_atlas.json</code> via <code>python -m digitscope.calibrate_and_umap</code> to populate the interactive matrix.
+
+            <div id="base-cm-container" class="mono empty-note">
+              Run <code>python -m digitscope.calibrate_and_umap</code> to populate
+            </div>
+
+            <div class="subblock">
+              <div class="subblock__label">
+                <span id="base-mistake-title">Highest-confidence baseline mistakes</span>
+              </div>
+              <div class="mistake-grid" id="base-mistake-grid"></div>
             </div>
           </div>
 
-          <div class="panel js-reveal">
+          <!-- RIGHT: HARDENED ERROR ATLAS -->
+          <div class="panel panel--hardened-atlas js-reveal">
             <div class="panel__head">
-              <h3 class="panel__title" id="mistake-title">Highest-Confidence Test Mistakes</h3>
-              <span class="mono" style="font-size: 0.76rem; color: var(--muted)" id="mistake-count">0 shown</span>
+              <div>
+                <h3 class="panel__title"><i class="series-dot series-dot--hard"></i>HardenedCNN mistakes</h3>
+                <div class="mono panel__meta" id="hard-atlas-stats">Loading hardened atlas</div>
+              </div>
+              <span class="mono panel__count" id="hard-mistake-count">0 shown</span>
             </div>
-            <div class="mistake-grid" id="mistake-grid"></div>
+
+            <div id="hard-cm-container" class="mono empty-note">
+              Run <code>python -m digitscope.calibrate_and_umap</code> to populate
+            </div>
+
+            <div class="subblock">
+              <div class="subblock__label">
+                <span id="hard-mistake-title">Highest-confidence hardened mistakes</span>
+              </div>
+              <div class="mistake-grid" id="hard-mistake-grid"></div>
+            </div>
           </div>
         </div>
       </section>
     </main>
 
     <footer class="footer">
-      <span>DigitScope V2 · Browser-Native PyTorch → Multi-Output ONNX Studio</span>
-      <span class="mono">Lenis + GSAP ScrollTrigger · Zero Server · 60 FPS</span>
+      <div class="footer__inner">
+        <span>DigitScope — Browser-native PyTorch to ONNX CNN bench</span>
+        <span class="mono">Client-side WASM · Zero servers</span>
+      </div>
     </footer>
 
     <!-- GSAP + ScrollTrigger + Lenis + ONNX Runtime Web -->
@@ -336,8 +464,9 @@
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/ScrollTrigger.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/lenis@1.1.20/dist/lenis.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
-    <script src="./preprocess.js"></script>
-    <script src="./intro-tunnel.js"></script>
-    <script src="./app.js"></script>
+    <script src="./preprocess.js?v=unslop1"></script>
+    <script src="./xray-network.js?v=unslop1"></script>
+    <script src="./intro-tunnel.js?v=unslop1"></script>
+    <script src="./app.js?v=unslop1"></script>
   </body>
 </html>

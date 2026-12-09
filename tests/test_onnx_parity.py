@@ -17,6 +17,7 @@ if str(SRC_DIR) not in sys.path:
 
 from digitscope.export_onnx import (
     DEFAULT_CHECKPOINT_CANDIDATES,
+    DEFAULT_GLASSBOX_ONNX_PATH,
     DEFAULT_ONNX_PATH,
     export_baseline_onnx,
     export_glassbox_onnx,
@@ -92,7 +93,7 @@ def test_exported_web_baseline_onnx_parity() -> None:
 
 @pytest.mark.parametrize("batch_size", [1, 49])
 def test_glassbox_multi_output_onnx_parity(tmp_path: Path, batch_size: int) -> None:
-    """Verify all 5 outputs of GlassBoxWrapper match between PyTorch and ONNX Runtime."""
+    """Verify all 10 outputs of GlassBoxWrapper match between PyTorch and ONNX Runtime."""
     torch.manual_seed(7)
     backbone = HardenedCNN().eval()
     scaler = TemperatureScaler(initial_temperature=1.35).eval()
@@ -105,7 +106,8 @@ def test_glassbox_multi_output_onnx_parity(tmp_path: Path, batch_size: int) -> N
         ood_head=ood_head,
         umap_head=umap_head,
         conv1_indices=[0, 3, 5, 7, 11, 14, 19, 23],
-        conv2_indices=[1, 6, 12, 18, 25, 31, 39, 47],
+        conv2_indices=[1, 4, 8, 10, 13, 17, 20, 22],
+        conv3_indices=[1, 6, 12, 18, 25, 31, 39, 47],
     ).eval()
 
     onnx_path = export_glassbox_onnx(wrapper, output_path=tmp_path / "hardened_glassbox.onnx")
@@ -121,9 +123,53 @@ def test_glassbox_multi_output_onnx_parity(tmp_path: Path, batch_size: int) -> N
         (batch_size, 2),
         (batch_size, 8, 28, 28),
         (batch_size, 8, 14, 14),
+        (batch_size, 8, 14, 14),
+        (batch_size, 24),
+        (batch_size, 24),
+        (batch_size, 48),
+        (batch_size, 64),
     ]
 
-    assert len(ort_outputs) == 5
+    assert len(ort_outputs) == 10
     for pt_out, ort_out, shape in zip(pt_outputs, ort_outputs, expected_shapes):
         assert ort_out.shape == shape
         np.testing.assert_allclose(ort_out, pt_out, atol=1e-5, rtol=1e-5)
+
+
+def test_exported_web_glassbox_onnx_parity() -> None:
+    """If web/models/hardened_glassbox.onnx exists, verify all 10 named outputs work."""
+    if not DEFAULT_GLASSBOX_ONNX_PATH.exists():
+        pytest.skip("Export web/models/hardened_glassbox.onnx via calibrate_and_umap.py first.")
+
+    session = ort.InferenceSession(str(DEFAULT_GLASSBOX_ONNX_PATH), providers=["CPUExecutionProvider"])
+    output_names = [o.name for o in session.get_outputs()]
+    assert output_names == [
+        "calibrated_probs",
+        "ood_score",
+        "umap_xy",
+        "conv1_top8",
+        "conv2_top8",
+        "conv3_top8",
+        "conv1_energy",
+        "conv2_energy",
+        "conv3_energy",
+        "embedding",
+    ]
+
+    rng = np.random.default_rng(77)
+    x_np = rng.standard_normal((3, 1, 28, 28)).astype(np.float32)
+    ort_outputs = session.run(None, {session.get_inputs()[0].name: x_np})
+    expected_shapes = [
+        (3, 10),
+        (3, 1),
+        (3, 2),
+        (3, 8, 28, 28),
+        (3, 8, 14, 14),
+        (3, 8, 14, 14),
+        (3, 24),
+        (3, 24),
+        (3, 48),
+        (3, 64),
+    ]
+    for ort_out, shape in zip(ort_outputs, expected_shapes):
+        assert ort_out.shape == shape
