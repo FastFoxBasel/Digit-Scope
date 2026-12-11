@@ -2100,6 +2100,12 @@ body.nn-fullscreen-open {
   border-color: var(--text);
 }
 
+.mistake-grid,
+.nn-inspector {
+  scrollbar-color: #484c4f #0b0c0d;
+  scrollbar-width: auto;
+}
+
 .mistake-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -2107,6 +2113,29 @@ body.nn-fullscreen-open {
   max-height: 500px;
   overflow-y: auto;
   padding-right: 4px;
+}
+
+.mistake-grid::-webkit-scrollbar,
+.nn-inspector::-webkit-scrollbar {
+  width: 14px;
+}
+
+.mistake-grid::-webkit-scrollbar-track,
+.nn-inspector::-webkit-scrollbar-track {
+  background-color: #0b0c0d;
+}
+
+.mistake-grid::-webkit-scrollbar-thumb,
+.nn-inspector::-webkit-scrollbar-thumb {
+  min-height: 36px;
+  border: 1px solid #0b0c0d;
+  border-radius: 2px;
+  background-color: #484c4f;
+}
+
+.mistake-grid::-webkit-scrollbar-thumb:hover,
+.nn-inspector::-webkit-scrollbar-thumb:hover {
+  background-color: #62676b;
 }
 
 .mistake-card {
