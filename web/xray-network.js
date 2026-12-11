@@ -1,11 +1,8 @@
-/* DigitScope — 3Blue1Brown-Style Interactive HardenedCNN X-Ray Renderer
- * Visualizes REAL live activations from hardened_glassbox.onnx across all 6 stages:
- *   1. INPUT (784)         -> 28x28 MNIST-framed pixels
- *   2. CONV1 (24 @ 28x28)  -> 24 crisp edge/stroke channels
- *   3. CONV2 (24 @ 14x14)  -> 24 pooled curve/junction channels
- *   4. CONV3 (48 @ 7x7)    -> 48 deeper part/loop channels
- *   5. FC1 EMB (64)        -> 64-dim latent representation (feeds UMAP & Mahalanobis OOD)
- *   6. FC2 OUT (10)        -> Calibrated 0-9 digit probabilities
+/* FeatureScope — Interactive Glass-Box 6-Layer CNN X-Ray Renderer
+ * Visualizes REAL live activations from hardened_glassbox.onnx (Digits) or
+ * fashion_glassbox.onnx (Fashion Base Large CNN & Weighted Specialist):
+ *   Digits:  Input(784) -> Conv1(24) -> Conv2+P(24) -> Conv3+P(48) -> FC1(64) -> Output(10)
+ *   Fashion: Input(784) -> Block1(32) -> Block2(64) -> Block3(128) -> FC1(256) -> Output(10 or 3)
  */
 
 (function (root) {
@@ -19,6 +16,9 @@
     [45, 212, 191],  // 6: teal
     [248, 113, 113], // 7: warm red
   ];
+
+  // Monochrome hidden-layer tone shared by Conv1/Conv2/Conv3 and FC1 emb in the X-Ray graph
+  const NEUTRAL_HIDDEN_COLOR = [161, 161, 166];
 
   function rgbCss(rgb, alpha = 1) {
     return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
@@ -158,47 +158,198 @@
   }
 
   /**
-   * Pick 16 representative indices (8 from first half + 8 from second half) for 48/64-node columns.
+   * Pick 16 representative indices (8 from first half + 8 from second half) for sampled columns (>24 nodes).
    */
+  const splitIndexCache = new Map();
   function pickSplitIndices(total, halfCount = 8) {
+    const key = `${total}:${halfCount}`;
+    if (splitIndexCache.has(key)) return splitIndexCache.get(key);
     const indices = [];
-    const stepA = Math.floor((total / 2) / halfCount);
+    const half = Math.floor(total / 2);
+    const stepA = Math.max(1, Math.floor(half / halfCount));
     for (let i = 0; i < halfCount; i++) {
-      indices.push(i * stepA);
+      indices.push(Math.min(half - 1, i * stepA));
     }
-    const halfStart = Math.floor(total / 2);
-    const stepB = Math.floor((total - halfStart) / halfCount);
+    const rem = total - half;
+    const stepB = Math.max(1, Math.floor(rem / halfCount));
     for (let i = 0; i < halfCount; i++) {
-      indices.push(Math.min(total - 1, halfStart + i * stepB));
+      indices.push(Math.min(total - 1, half + i * stepB));
     }
+    splitIndexCache.set(key, indices);
     return indices;
   }
 
-  const CONV3_SAMPLE_INDICES = pickSplitIndices(48, 8);
-  const FC1_SAMPLE_INDICES = pickSplitIndices(64, 8);
+  /**
+   * Shape dense Conv channel energies into an FC1-like sparse brightness distribution:
+   * ~70-72% resting dark nodes, ~15% dim/mid active nodes, and ~10-15% bright selective nodes.
+   */
+  function shapeConvToSparse(rawActs, indices = null, floorQuantile = 0.72, gamma = 1.35) {
+    const len = indices ? indices.length : rawActs ? rawActs.length : 0;
+    const out = new Float32Array(len);
+    if (!rawActs || len === 0) return out;
+
+    const vals = new Float32Array(len);
+    let maxV = 0;
+    for (let k = 0; k < len; k++) {
+      const idx = indices ? indices[k] : k;
+      const v = Math.max(0, rawActs[idx] || 0);
+      vals[k] = v;
+      if (v > maxV) maxV = v;
+    }
+    if (maxV <= 1e-5) return out;
+
+    const sorted = Array.from(vals).sort((a, b) => a - b);
+    let floor = sorted[Math.min(len - 1, Math.floor(len * floorQuantile))];
+    if (maxV - floor <= 1e-5) {
+      floor = sorted[0];
+    }
+    const denom = Math.max(maxV - floor, 1e-5);
+    for (let k = 0; k < len; k++) {
+      if (vals[k] <= floor) {
+        out[k] = 0;
+      } else {
+        const rel = Math.min(1, (vals[k] - floor) / denom);
+        out[k] = Math.pow(rel, gamma);
+      }
+    }
+    return out;
+  }
+
+  const DEFAULT_DIGITS_ARCH = {
+    mode: "digits",
+    modelName: "HardenedCNN",
+    itemWord: "Digit",
+    showUmapCallout: true,
+    umapCalloutText: "↳ UMAP",
+    hasTextOutputLabels: false,
+    layers: [
+      {
+        key: "input",
+        title: "Input",
+        compactSub: "28×28",
+        expandedSub: "28×28 · minimized",
+        count: 784,
+        isInput: true,
+      },
+      {
+        key: "conv1",
+        title: "Conv1",
+        compactSub: "24@28×28",
+        expandedSub: "all 24 @ 28×28",
+        count: 24,
+        fixedColor: NEUTRAL_HIDDEN_COLOR,
+        labelPrefix: "CONV1 ch",
+        spatialText: "28×28",
+      },
+      {
+        key: "conv2",
+        title: "Conv2+P",
+        compactSub: "24@14×14",
+        expandedSub: "all 24 @ 14×14",
+        count: 24,
+        fixedColor: NEUTRAL_HIDDEN_COLOR,
+        labelPrefix: "CONV2+Pool ch",
+        spatialText: "14×14",
+      },
+      {
+        key: "conv3",
+        title: "Conv3+P",
+        compactSub: "48@7×7",
+        expandedSub: "all 48 @ 7×7",
+        count: 48,
+        fixedColor: NEUTRAL_HIDDEN_COLOR,
+        labelPrefix: "CONV3+Pool ch",
+        spatialText: "7×7",
+      },
+      {
+        key: "fc1",
+        title: "FC1 emb",
+        compactSub: "64-dim",
+        expandedSub: "all 64 dims",
+        count: 64,
+        fixedColor: NEUTRAL_HIDDEN_COLOR,
+        labelPrefix: "FC1 emb",
+        spatialText: "64-dim",
+      },
+      {
+        key: "output",
+        title: "Output",
+        compactSub: "0–9",
+        expandedSub: "0–9",
+        count: 10,
+        outputLabels: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
+        outputFullLabels: [
+          "Output digit 0",
+          "Output digit 1",
+          "Output digit 2",
+          "Output digit 3",
+          "Output digit 4",
+          "Output digit 5",
+          "Output digit 6",
+          "Output digit 7",
+          "Output digit 8",
+          "Output digit 9",
+        ],
+      },
+    ],
+  };
+
+  function computeHiddenRadius(count, spanY, expanded, dpr) {
+    if (!expanded) {
+      if (count <= 16) return Math.max(4.0 * dpr, Math.min(6.4 * dpr, spanY / 42));
+      return Math.max(3.2 * dpr, Math.min(5.2 * dpr, spanY / 56));
+    }
+    const denom = Math.max(1, count - 1);
+    if (count <= 24) return Math.max(3.6 * dpr, Math.min(7.5 * dpr, (spanY / denom) * 0.34));
+    if (count <= 32) return Math.max(2.6 * dpr, Math.min(6.2 * dpr, (spanY / denom) * 0.35));
+    if (count <= 48) return Math.max(2.1 * dpr, Math.min(5.2 * dpr, (spanY / denom) * 0.36));
+    if (count <= 64) return Math.max(1.8 * dpr, Math.min(4.1 * dpr, (spanY / denom) * 0.36));
+    if (count <= 128) return Math.max(1.3 * dpr, Math.min(2.6 * dpr, (spanY / denom) * 0.38));
+    // 256 nodes in fullscreen: tiny crisp radii >= 1.1*dpr
+    return Math.max(1.1 * dpr, Math.min(1.85 * dpr, (spanY / denom) * 0.4));
+  }
 
   // -------------------------------------------------------------------------
-  // Interactive 6-Layer HardenedCNN Graph View
+  // Interactive 6-Layer Config-Driven CNN Graph View
   // -------------------------------------------------------------------------
   class NetworkGraphView {
-    constructor(canvas) {
+    constructor(canvas, options = {}) {
       this.canvas = canvas;
       this.ctx = canvas.getContext("2d");
+      this.arch = DEFAULT_DIGITS_ARCH;
       this.state = null;
       this.isExpanded = false;
       this.hoverNode = null;
+      this.selectedNode = null; // { layerIdx, realIdx }
+      this.onSelect = typeof options.onSelect === "function" ? options.onSelect : null;
       this.nodesByLayer = [];
       this.ellipsisPoints = [];
       this.pulsePhase = 0;
       this.lastTime = performance.now();
       this.rafId = 0;
 
-      this._bindHover();
+      this._bindInteractions();
       this._startLoop();
     }
 
+    setArchitecture(config) {
+      this.arch = config || DEFAULT_DIGITS_ARCH;
+      this.hoverNode = null;
+      this.canvas.style.cursor = "default";
+      // Clear selection if selected index is out of bounds for the new architecture
+      if (this.selectedNode) {
+        const lSpec = this.arch.layers[this.selectedNode.layerIdx];
+        const maxIdx = lSpec ? (lSpec.isInput ? 14 : lSpec.count) : 0;
+        if (this.selectedNode.realIdx >= maxIdx) {
+          this.selectedNode = null;
+          if (this.onSelect) this.onSelect(null);
+        }
+      }
+      this.draw();
+    }
+
     setState(nextState) {
-      // nextState: { img01, conv1Energy[24], conv2Energy[24], conv3Energy[48], embedding[64], probs[10], isOod, digitIdx, totalDigits, predLabel }
+      // nextState: { img01, conv1Energy, conv2Energy, conv3Energy, embedding, rawEmbedding, probs, digitIdx, totalDigits, predLabel, ... }
       this.state = nextState;
     }
 
@@ -211,29 +362,48 @@
       this.draw();
     }
 
-    _bindHover() {
-      this.canvas.addEventListener("pointermove", (e) => {
-        const rect = this.canvas.getBoundingClientRect();
-        if (!rect.width || !rect.height) return;
-        const mx = ((e.clientX - rect.left) / rect.width) * this.canvas.width;
-        const my = ((e.clientY - rect.top) / rect.height) * this.canvas.height;
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        let found = null;
-        let bestDistSq = Infinity;
+    selectNeuron(layerIdx, realIdx = null, { notify = true } = {}) {
+      if (layerIdx === null || layerIdx === undefined || realIdx === null || realIdx === undefined) {
+        this.selectedNode = null;
+      } else {
+        this.selectedNode = { layerIdx: Number(layerIdx), realIdx: Number(realIdx) };
+      }
+      this.draw();
+      if (notify && this.onSelect) {
+        this.onSelect(this.selectedNode ? { ...this.selectedNode } : null);
+      }
+    }
 
-        for (let l = 0; l < this.nodesByLayer.length; l++) {
-          for (let n = 0; n < this.nodesByLayer[l].length; n++) {
-            const node = this.nodesByLayer[l][n];
-            const dx = mx - node.x;
-            const dy = my - node.y;
-            const hitR = Math.max(node.r + 4 * dpr, 7 * dpr);
-            const distSq = dx * dx + dy * dy;
-            if (distSq <= hitR * hitR && distSq < bestDistSq) {
-              bestDistSq = distSq;
-              found = { layerIdx: l, nodeIdx: n };
-            }
+    _hitTest(clientX, clientY) {
+      const rect = this.canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      const mx = ((clientX - rect.left) / rect.width) * this.canvas.width;
+      const my = ((clientY - rect.top) / rect.height) * this.canvas.height;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      let found = null;
+      let bestDistSq = Infinity;
+
+      for (let l = 0; l < this.nodesByLayer.length; l++) {
+        const layerLen = this.nodesByLayer[l].length;
+        const minHit = layerLen >= 128 ? 4.5 * dpr : 8 * dpr;
+        for (let n = 0; n < layerLen; n++) {
+          const node = this.nodesByLayer[l][n];
+          const dx = mx - node.x;
+          const dy = my - node.y;
+          const hitR = Math.max(node.r + (layerLen >= 128 ? 2.5 : 4.5) * dpr, minHit);
+          const distSq = dx * dx + dy * dy;
+          if (distSq <= hitR * hitR && distSq < bestDistSq) {
+            bestDistSq = distSq;
+            found = { layerIdx: l, nodeIdx: n, realIdx: node.realIdx };
           }
         }
+      }
+      return found;
+    }
+
+    _bindInteractions() {
+      this.canvas.addEventListener("pointermove", (e) => {
+        const found = this._hitTest(e.clientX, e.clientY);
         this.hoverNode = found;
         this.canvas.style.cursor = found ? "pointer" : "default";
       });
@@ -241,6 +411,25 @@
       this.canvas.addEventListener("pointerleave", () => {
         this.hoverNode = null;
         this.canvas.style.cursor = "default";
+      });
+
+      // Left-click selects a neuron to inspect what it represents; clicking it again or empty canvas clears selection
+      this.canvas.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        const found = this._hitTest(e.clientX, e.clientY);
+        if (found) {
+          if (
+            this.selectedNode &&
+            this.selectedNode.layerIdx === found.layerIdx &&
+            this.selectedNode.realIdx === found.realIdx
+          ) {
+            this.selectNeuron(null);
+          } else {
+            this.selectNeuron(found.layerIdx, found.realIdx);
+          }
+        } else if (this.selectedNode) {
+          this.selectNeuron(null);
+        }
       });
     }
 
@@ -273,34 +462,84 @@
       const W = canvas.width;
       const H = canvas.height;
       const expanded = this.isExpanded;
+      const arch = this.arch || DEFAULT_DIGITS_ARCH;
+      const specs = arch.layers;
 
       ctx.fillStyle = "#0f0f10";
       ctx.fillRect(0, 0, W, H);
 
       const st = this.state;
+      const outCount = specs[5].count;
       const inputActs = st ? sampleInputNodes(st.img01) : new Float32Array(14);
-      const c1Acts = st ? st.conv1Energy : new Float32Array(24);
-      const c2Acts = st ? st.conv2Energy : new Float32Array(24);
-      const c3Acts = st ? st.conv3Energy : new Float32Array(48);
-      const embActs = st ? st.embedding : new Float32Array(64);
-      const outActs = st ? st.probs : new Float32Array(10);
-      const isOod = Boolean(st && st.isOod);
+      const layerActs = [
+        inputActs,
+        st && st.conv1Energy ? st.conv1Energy : new Float32Array(specs[1].count),
+        st && st.conv2Energy ? st.conv2Energy : new Float32Array(specs[2].count),
+        st && st.conv3Energy ? st.conv3Energy : new Float32Array(specs[3].count),
+        st && st.embedding ? st.embedding : new Float32Array(specs[4].count),
+        st && st.probs ? st.probs : new Float32Array(outCount),
+      ];
 
       let winnerIdx = -1;
-      if (st) {
+      if (st && layerActs[5]) {
         let best = -1;
-        for (let i = 0; i < 10; i++) {
-          if (outActs[i] > best) {
-            best = outActs[i];
+        for (let i = 0; i < outCount; i++) {
+          if (layerActs[5][i] > best) {
+            best = layerActs[5][i];
             winnerIdx = i;
           }
         }
       }
 
-      // 6 columns matching HardenedCNN exact architecture
-      const xCols = expanded
-        ? [W * 0.085, W * 0.25, W * 0.42, W * 0.59, W * 0.76, W * 0.905]
-        : [W * 0.10, W * 0.27, W * 0.44, W * 0.60, W * 0.76, W * 0.90];
+      // 6 columns with dynamic right margin when multi-character output labels (e.g. "T-shirt/top 98%") are drawn
+      const outSpec = specs[5];
+      const outLabels = outSpec.outputLabels || [];
+      const outFullLabels = outSpec.outputFullLabels || [];
+      let maxOutLabelLen = 0;
+      for (let i = 0; i < outLabels.length; i++) {
+        const len = String(outLabels[i]).length;
+        if (len > maxOutLabelLen) maxOutLabelLen = len;
+      }
+      const hasLongOut = maxOutLabelLen > 3;
+      const hasTextOut = Boolean(arch.hasTextOutputLabels) || hasLongOut;
+      const outFontSize = hasLongOut
+        ? (expanded ? 11.5 : 9.5) * dpr
+        : (expanded ? 12 : hasTextOut ? 10 : 11) * dpr;
+
+      let xCols;
+      if (hasLongOut) {
+        let maxTextW = 0;
+        ctx.save();
+        ctx.font = `600 ${outFontSize}px "IBM Plex Mono", monospace`;
+        for (let i = 0; i < outLabels.length; i++) {
+          const w = ctx.measureText(`${outLabels[i]} 100%`).width;
+          if (w > maxTextW) maxTextW = w;
+        }
+        ctx.restore();
+        const leftX = Math.max(W * (expanded ? 0.075 : 0.09), 52 * dpr);
+        const rightReserve = maxTextW + (expanded ? 36 : 26) * dpr;
+        const rightX = Math.max(
+          leftX + 180 * dpr,
+          Math.min(W * (expanded ? 0.85 : 0.78), W - rightReserve)
+        );
+        const step = (rightX - leftX) / 5;
+        xCols = [
+          leftX,
+          leftX + step,
+          leftX + step * 2,
+          leftX + step * 3,
+          leftX + step * 4,
+          rightX,
+        ];
+      } else {
+        xCols = expanded
+          ? hasTextOut
+            ? [W * 0.08, W * 0.24, W * 0.40, W * 0.56, W * 0.72, W * 0.87]
+            : [W * 0.085, W * 0.25, W * 0.42, W * 0.59, W * 0.76, W * 0.905]
+          : hasTextOut
+            ? [W * 0.095, W * 0.25, W * 0.405, W * 0.56, W * 0.71, W * 0.84]
+            : [W * 0.10, W * 0.27, W * 0.44, W * 0.60, W * 0.76, W * 0.90];
+      }
       const topPad = expanded ? Math.max(58 * dpr, H * 0.085) : H * 0.16;
       const botPad = expanded ? Math.max(48 * dpr, H * 0.07) : H * 0.12;
       const spanY = Math.max(80 * dpr, H - topPad - botPad);
@@ -321,116 +560,103 @@
           x: xCols[0],
           y: topPad + frac * spanY,
           r: rIn,
-          act: inputActs[i],
+          realIdx: i,
+          act: inputActs[i] || 0,
           color: [226, 232, 240],
           label: `Input strip #${i + 1}/14 (784 minimized)`,
         });
       }
       ellipses.push({ x: xCols[0], y: midY });
 
-      // Col 1: CONV1 (all 24 channels)
-      const r24 = expanded
-        ? Math.max(3.6 * dpr, Math.min(7.5 * dpr, (spanY / 23) * 0.34))
-        : Math.max(3.2 * dpr, Math.min(5.2 * dpr, spanY / 56));
-      for (let i = 0; i < 24; i++) {
-        const pal = FILTER_PALETTE[i % 8];
-        layers[1].push({
-          x: xCols[1],
-          y: topPad + (i / 23) * spanY,
-          r: r24,
-          act: c1Acts[i],
-          color: pal,
-          label: `CONV1 ch #${i}/23 (28×28)`,
-        });
+      // Cols 1..4: Hidden layers (compact samples any layer > 24 to 16 nodes; fullscreen shows ALL!)
+      // All Conv layers use monochrome NEUTRAL_HIDDEN_COLOR + FC1-like sparse brightness distribution
+      for (let l = 1; l <= 4; l++) {
+        const spec = specs[l];
+        const total = spec.count;
+        const acts = layerActs[l];
+        const isConvLayer = l >= 1 && l <= 3;
+        const shouldSample = !expanded && total > 24;
+        const nodeColor = spec.fixedColor || NEUTRAL_HIDDEN_COLOR;
+
+        if (shouldSample) {
+          const sampleIndices = pickSplitIndices(total, 8);
+          const shapedActs =
+            st && isConvLayer ? shapeConvToSparse(acts, sampleIndices, 0.70, 1.35) : null;
+          const rSample = computeHiddenRadius(sampleIndices.length, spanY, false, dpr);
+          for (let idx = 0; idx < sampleIndices.length; idx++) {
+            const realIdx = sampleIndices[idx];
+            const isBot = idx >= 8;
+            const frac = isBot ? 0.56 + ((idx - 8) / 7) * 0.44 : (idx / 7) * 0.44;
+            const rawAct = acts[realIdx] || 0;
+            const visAct = shapedActs ? shapedActs[idx] : rawAct;
+            const label =
+              l === 4
+                ? `${spec.labelPrefix}[${realIdx}] (${spec.spatialText})`
+                : `${spec.labelPrefix} #${realIdx}/${total - 1} (${spec.spatialText})`;
+            layers[l].push({
+              x: xCols[l],
+              y: topPad + frac * spanY,
+              r: rSample,
+              realIdx,
+              act: visAct,
+              rawAct,
+              color: nodeColor,
+              label,
+            });
+          }
+          ellipses.push({ x: xCols[l], y: midY });
+        } else {
+          const shapedActs =
+            st && isConvLayer ? shapeConvToSparse(acts, null, 0.72, 1.35) : null;
+          const rFull = computeHiddenRadius(total, spanY, expanded, dpr);
+          const denom = Math.max(1, total - 1);
+          for (let i = 0; i < total; i++) {
+            const rawAct = acts[i] || 0;
+            const visAct = shapedActs ? shapedActs[i] : rawAct;
+            const label =
+              l === 4
+                ? `${spec.labelPrefix}[${i}]/${total - 1} (${spec.spatialText})`
+                : `${spec.labelPrefix} #${i}/${total - 1} (${spec.spatialText})`;
+            layers[l].push({
+              x: xCols[l],
+              y: topPad + (i / denom) * spanY,
+              r: rFull,
+              realIdx: i,
+              act: visAct,
+              rawAct,
+              color: nodeColor,
+              label,
+            });
+          }
+        }
       }
 
-      // Col 2: CONV2+POOL (all 24 channels)
-      for (let i = 0; i < 24; i++) {
-        const pal = FILTER_PALETTE[(i + 2) % 8];
-        layers[2].push({
-          x: xCols[2],
-          y: topPad + (i / 23) * spanY,
-          r: r24,
-          act: c2Acts[i],
-          color: pal,
-          label: `CONV2+Pool ch #${i}/23 (14×14)`,
-        });
-      }
+      // Col 5: Output nodes (10 classes, or 3 focus classes in Fashion Specialist stage)
+      const rOut =
+        outCount <= 4
+          ? expanded
+            ? Math.max(9.0 * dpr, Math.min(14.5 * dpr, spanY / 20))
+            : Math.max(7.5 * dpr, Math.min(11.5 * dpr, spanY / 19))
+          : expanded
+            ? Math.max(6.5 * dpr, Math.min(12.0 * dpr, spanY / 28))
+            : Math.max(5.5 * dpr, Math.min(9.0 * dpr, spanY / 27));
 
-      // Col 3: CONV3+POOL (16 sampled in compact mode; ALL 48 channels in fullscreen)
-      if (expanded) {
-        const r48 = Math.max(2.1 * dpr, Math.min(5.2 * dpr, (spanY / 47) * 0.36));
-        for (let ch = 0; ch < 48; ch++) {
-          layers[3].push({
-            x: xCols[3],
-            y: topPad + (ch / 47) * spanY,
-            r: r48,
-            act: c3Acts[ch],
-            color: FILTER_PALETTE[ch % 8],
-            label: `CONV3+Pool ch #${ch}/47 (7×7)`,
-          });
-        }
-      } else {
-        const r16 = Math.max(4.0 * dpr, Math.min(6.4 * dpr, spanY / 42));
-        for (let idx = 0; idx < CONV3_SAMPLE_INDICES.length; idx++) {
-          const ch = CONV3_SAMPLE_INDICES[idx];
-          const isBot = idx >= 8;
-          const frac = isBot ? 0.56 + ((idx - 8) / 7) * 0.44 : (idx / 7) * 0.44;
-          layers[3].push({
-            x: xCols[3],
-            y: topPad + frac * spanY,
-            r: r16,
-            act: c3Acts[ch],
-            color: FILTER_PALETTE[ch % 8],
-            label: `CONV3+Pool ch #${ch}/47 (7×7)`,
-          });
-        }
-        ellipses.push({ x: xCols[3], y: midY });
-      }
-
-      // Col 4: FC1 EMB (16 sampled in compact mode; ALL 64 dimensions in fullscreen)
-      if (expanded) {
-        const r64 = Math.max(1.8 * dpr, Math.min(4.1 * dpr, (spanY / 63) * 0.36));
-        for (let dimIdx = 0; dimIdx < 64; dimIdx++) {
-          layers[4].push({
-            x: xCols[4],
-            y: topPad + (dimIdx / 63) * spanY,
-            r: r64,
-            act: embActs[dimIdx],
-            color: [161, 161, 166],
-            label: `FC1 emb[${dimIdx}]/63 (64-dim)`,
-          });
-        }
-      } else {
-        const r16 = Math.max(4.0 * dpr, Math.min(6.4 * dpr, spanY / 42));
-        for (let idx = 0; idx < FC1_SAMPLE_INDICES.length; idx++) {
-          const dimIdx = FC1_SAMPLE_INDICES[idx];
-          const isBot = idx >= 8;
-          const frac = isBot ? 0.56 + ((idx - 8) / 7) * 0.44 : (idx / 7) * 0.44;
-          layers[4].push({
-            x: xCols[4],
-            y: topPad + frac * spanY,
-            r: r16,
-            act: embActs[dimIdx],
-            color: [161, 161, 166],
-            label: `FC1 emb[${dimIdx}] (64-dim)`,
-          });
-        }
-        ellipses.push({ x: xCols[4], y: midY });
-      }
-
-      // Col 5: FC2 OUT (10 digits)
-      const rOut = expanded
-        ? Math.max(6.5 * dpr, Math.min(12.0 * dpr, spanY / 28))
-        : Math.max(5.5 * dpr, Math.min(9.0 * dpr, spanY / 27));
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < outCount; i++) {
+        const frac =
+          outCount <= 4
+            ? outCount === 1
+              ? 0.5
+              : 0.24 + (i / (outCount - 1)) * 0.52
+            : i / Math.max(1, outCount - 1);
         layers[5].push({
           x: xCols[5],
-          y: topPad + (i / 9) * spanY,
+          y: topPad + frac * spanY,
           r: rOut,
-          act: outActs[i],
-          color: i === winnerIdx ? (isOod ? [229, 169, 60] : [71, 168, 255]) : [237, 237, 237],
-          label: `Output digit ${i}`,
+          realIdx: i,
+          act: layerActs[5][i] || 0,
+          color: i === winnerIdx ? [71, 168, 255] : [237, 237, 237],
+          label: outFullLabels[i] || `Output ${outLabels[i] ?? i}`,
+          shortLabel: outLabels[i] !== undefined ? outLabels[i] : String(i),
         });
       }
 
@@ -461,7 +687,7 @@
       ctx.textBaseline = "middle";
       ctx.fillText("784", bx - bw * 1.15, midY);
 
-      // Vertical '...' ellipses on sampled columns (Input only in fullscreen; Input + Conv3 + FC1 in compact)
+      // Vertical '...' ellipses on sampled columns
       ctx.fillStyle = "rgba(133, 133, 139, 0.72)";
       for (const ep of ellipses) {
         for (let k = -1; k <= 1; k++) {
@@ -472,113 +698,128 @@
       }
       ctx.restore();
 
-      // 2. Two-line column headers matching HardenedCNN tensor dimensions
+      // 2. Two-line column headers matching active architecture tensor dimensions
       ctx.save();
       ctx.textAlign = "center";
-      const colMeta = expanded
-        ? [
-            ["Input", "28×28 · minimized"],
-            ["Conv1", "all 24 @ 28×28"],
-            ["Conv2+P", "all 24 @ 14×14"],
-            ["Conv3+P", "all 48 @ 7×7"],
-            ["FC1 emb", "all 64 dims"],
-            ["Output", "0–9"],
-          ]
-        : [
-            ["Input", "28×28"],
-            ["Conv1", "24@28×28"],
-            ["Conv2+P", "24@14×14"],
-            ["Conv3+P", "48@7×7"],
-            ["FC1 emb", "64-dim"],
-            ["Output", "0–9"],
-          ];
       const titleSize = (expanded ? 11.5 : 10) * dpr;
       const subSize = (expanded ? 9.5 : 8.6) * dpr;
       const titleY = expanded ? topPad * 0.36 : topPad * 0.34;
       const subY = expanded ? topPad * 0.66 : topPad * 0.62;
-      colMeta.forEach(([title, sub], i) => {
+      specs.forEach((spec, i) => {
         ctx.font = `500 ${titleSize}px "IBM Plex Mono", monospace`;
         ctx.fillStyle = i === 5 ? "rgba(237, 237, 237, 0.92)" : "rgba(237, 237, 237, 0.78)";
-        ctx.fillText(title, xCols[i], titleY);
+        ctx.fillText(spec.title, xCols[i], titleY);
         ctx.font = `400 ${subSize}px "IBM Plex Mono", monospace`;
         ctx.fillStyle = "rgba(133, 133, 139, 0.85)";
-        ctx.fillText(sub, xCols[i], subY);
+        ctx.fillText(expanded ? spec.expandedSub : spec.compactSub, xCols[i], subY);
       });
 
-      // Subtle UMAP + Mahalanobis OOD branch callout from FC1 EMB
-      ctx.fillStyle = "rgba(161, 161, 166, 0.72)";
-      ctx.font = `400 ${(expanded ? 9.2 : 8.4) * dpr}px "IBM Plex Mono", monospace`;
-      ctx.fillText("↳ UMAP + OOD", xCols[4], topPad + spanY + (expanded ? 18 : 15) * dpr);
+      // Subtle UMAP branch callout from FC1 EMB (hidden in Specialist view)
+      if (arch.showUmapCallout !== false) {
+        ctx.fillStyle = "rgba(161, 161, 166, 0.72)";
+        ctx.font = `400 ${(expanded ? 9.2 : 8.4) * dpr}px "IBM Plex Mono", monospace`;
+        ctx.fillText(
+          arch.umapCalloutText || "↳ UMAP",
+          xCols[4],
+          topPad + spanY + (expanded ? 18 : 15) * dpr
+        );
+      }
       ctx.restore();
 
       // 3. Synaptic mesh & forward signal pulses across all 5 transitions
-      //    Two-pass renderer keeps 48x64 fullscreen mesh smooth at 60 FPS:
-      //    Pass A batches weak resting lines into one stroke() per layer pair;
-      //    Pass B strokes active/hovered lines with filter colors + traveling sparks.
+      //    Two-pass batched renderer with adaptive stride for dense fullscreen layers (up to 128x256 = 32,768 pairs)
+      let selVisual = null;
+      if (this.selectedNode && layers[this.selectedNode.layerIdx]) {
+        const selLayer = layers[this.selectedNode.layerIdx];
+        for (let idx = 0; idx < selLayer.length; idx++) {
+          if (selLayer[idx].realIdx === this.selectedNode.realIdx) {
+            selVisual = { layerIdx: this.selectedNode.layerIdx, nodeIdx: idx };
+            break;
+          }
+        }
+      }
+
       const hov = this.hoverNode;
+      const focusNode = hov || selVisual;
       for (let l = 0; l < 5; l++) {
         const srcLayer = layers[l];
         const dstLayer = layers[l + 1];
         const pairCount = srcLayer.length * dstLayer.length;
-        const restingStride = pairCount > 2000 ? 5 : pairCount > 900 ? 3 : 2;
-        const sparkStride = pairCount > 2000 ? 4 : pairCount > 900 ? 3 : 2;
-        const activeThreshold = pairCount > 1500 ? 0.28 : 0.25;
 
-        // Pass A: batched resting background mesh
-        const restingAlpha = hov
-          ? (pairCount > 1500 ? 0.008 : 0.012)
+        const restingStride =
+          pairCount > 20000 ? 31 : pairCount > 6000 ? 13 : pairCount > 2000 ? 5 : pairCount > 900 ? 3 : 2;
+        const activeStride =
+          pairCount > 20000 ? 9 : pairCount > 6000 ? 4 : 1;
+        const sparkStride =
+          pairCount > 20000 ? 23 : pairCount > 6000 ? 11 : pairCount > 2000 ? 4 : pairCount > 900 ? 3 : 2;
+        const activeThreshold =
+          pairCount > 20000 ? 0.45 : pairCount > 6000 ? 0.36 : pairCount > 1500 ? 0.28 : 0.25;
+
+        // Pass A: batched resting background mesh (one stroke() call per layer pair)
+        const restingAlpha = focusNode
+          ? (pairCount > 6000 ? 0.006 : pairCount > 1500 ? 0.008 : 0.012)
           : st
-            ? (pairCount > 1500 ? 0.022 : 0.036)
-            : (pairCount > 1500 ? 0.028 : 0.048);
+            ? (pairCount > 6000 ? 0.018 : pairCount > 1500 ? 0.022 : 0.036)
+            : (pairCount > 6000 ? 0.024 : pairCount > 1500 ? 0.028 : 0.048);
         ctx.beginPath();
         for (let i = 0; i < srcLayer.length; i++) {
           const a = srcLayer[i];
+          const srcFocused = focusNode && focusNode.layerIdx === l && focusNode.nodeIdx === i;
           for (let j = 0; j < dstLayer.length; j++) {
-            const b = dstLayer[j];
-            const isHighlighted =
-              hov &&
-              ((hov.layerIdx === l && hov.nodeIdx === i) ||
-                (hov.layerIdx === l + 1 && hov.nodeIdx === j));
-            if (isHighlighted) continue;
-
-            const strength = a.act * b.act;
-            if (st && strength > activeThreshold) continue;
+            if (srcFocused || (focusNode && focusNode.layerIdx === l + 1 && focusNode.nodeIdx === j)) {
+              continue;
+            }
             if ((i + j) % restingStride !== 0) continue;
+            const b = dstLayer[j];
+            if (st && a.act * b.act > activeThreshold) continue;
 
             ctx.moveTo(a.x, a.y);
             ctx.lineTo(b.x, b.y);
           }
         }
         ctx.strokeStyle = `rgba(148, 163, 184, ${restingAlpha.toFixed(3)})`;
-        ctx.lineWidth = 0.55 * dpr;
+        ctx.lineWidth = (pairCount > 6000 ? 0.45 : 0.55) * dpr;
         ctx.stroke();
 
-        // Pass B: active colored pathways, hovered neuron fan-in/fan-out, and sparks
+        // Pass B: active colored pathways, hovered/selected neuron fan-in/fan-out, and sparks
+        const isDense = pairCount > 6000;
         for (let i = 0; i < srcLayer.length; i++) {
           const a = srcLayer[i];
+          const srcFocused = focusNode && focusNode.layerIdx === l && focusNode.nodeIdx === i;
+          // Fast skip for non-focused quiet source nodes in dense layers
+          if (!srcFocused && !focusNode && st && a.act <= activeThreshold) continue;
+
           for (let j = 0; j < dstLayer.length; j++) {
+            const dstFocused = focusNode && focusNode.layerIdx === l + 1 && focusNode.nodeIdx === j;
+            const isHighlighted = srcFocused || dstFocused;
             const b = dstLayer[j];
             const strength = a.act * b.act;
 
-            const isHighlighted =
-              hov &&
-              ((hov.layerIdx === l && hov.nodeIdx === i) ||
-                (hov.layerIdx === l + 1 && hov.nodeIdx === j));
-            if (!isHighlighted && (!st || strength <= activeThreshold)) continue;
-
-            const dimmed = hov && !isHighlighted;
-            let alpha = st ? 0.05 + Math.pow(strength, 0.85) * (pairCount > 1500 ? 0.52 : 0.62) : 0.08;
-            if (isHighlighted) {
-              alpha = Math.min(0.95, (st ? 0.22 + strength * 0.72 : 0.42));
+            if (!isHighlighted) {
+              if (!st || strength <= activeThreshold) continue;
+              if (activeStride > 1 && (i + j) % activeStride !== 0) continue;
+            } else if (isDense && !st && (i + j) % 2 !== 0) {
+              // Keep hovered fan-out ultra responsive even on 256 idle targets
+              continue;
             }
-            if (dimmed) alpha *= 0.16;
+
+            const dimmed = focusNode && !isHighlighted;
+            let alpha = st
+              ? 0.05 + Math.pow(strength, 0.85) * (isDense ? 0.44 : pairCount > 1500 ? 0.52 : 0.62)
+              : 0.08;
+            if (isHighlighted) {
+              alpha = Math.min(0.95, st ? 0.2 + strength * 0.72 : 0.38);
+            }
+            if (dimmed) alpha *= 0.14;
 
             ctx.beginPath();
             ctx.moveTo(a.x, a.y);
             ctx.lineTo(b.x, b.y);
             ctx.strokeStyle = rgbCss(b.color, alpha);
             ctx.lineWidth =
-              ((pairCount > 1500 ? 0.48 : 0.6) + strength * (pairCount > 1500 ? 1.15 : 1.45) + (isHighlighted ? 0.65 : 0)) *
+              ((isDense ? 0.42 : pairCount > 1500 ? 0.48 : 0.6) +
+                strength * (isDense ? 0.95 : pairCount > 1500 ? 1.15 : 1.45) +
+                (isHighlighted ? 0.55 : 0)) *
               dpr;
             ctx.stroke();
 
@@ -588,7 +829,7 @@
               const px = a.x + (b.x - a.x) * t;
               const py = a.y + (b.y - a.y) * t;
               ctx.beginPath();
-              ctx.arc(px, py, (1.1 + strength * 1.15) * dpr, 0, Math.PI * 2);
+              ctx.arc(px, py, (1.05 + strength * 1.1) * dpr, 0, Math.PI * 2);
               ctx.fillStyle = rgbCss(b.color, 0.82);
               ctx.fill();
             }
@@ -596,17 +837,19 @@
         }
       }
 
-      // 4. Neuron nodes + subtle active halo + output digit labels
+      // 4. Neuron nodes + subtle active halo + selection ring + output labels
       for (let l = 0; l < layers.length; l++) {
+        const denseCol = expanded && layers[l].length >= 64;
         for (let n = 0; n < layers[l].length; n++) {
           const node = layers[l][n];
           const isHov = hov && hov.layerIdx === l && hov.nodeIdx === n;
+          const isSel = selVisual && selVisual.layerIdx === l && selVisual.nodeIdx === n;
           const isWin = l === 5 && n === winnerIdx && Boolean(st);
 
-          if (st && (node.act > 0.38 || isWin || isHov)) {
+          if (st && (isWin || isHov || isSel || (!denseCol && node.act > 0.38) || (denseCol && node.act > 0.62))) {
             ctx.beginPath();
-            ctx.arc(node.x, node.y, node.r * (isWin ? 2.15 : 1.75), 0, Math.PI * 2);
-            ctx.fillStyle = rgbCss(node.color, (isWin ? 0.3 : 0.16) * Math.max(0.4, node.act));
+            ctx.arc(node.x, node.y, node.r * (isWin || isSel ? 2.15 : 1.75), 0, Math.PI * 2);
+            ctx.fillStyle = rgbCss(node.color, (isWin || isSel ? 0.3 : 0.16) * Math.max(0.4, node.act));
             ctx.fill();
           }
 
@@ -616,41 +859,55 @@
           if (l >= 1 && l <= 4) {
             ctx.fillStyle = `rgb(${Math.round(16 + node.color[0] * lum)}, ${Math.round(16 + node.color[1] * lum)}, ${Math.round(18 + node.color[2] * lum)})`;
           } else if (isWin) {
-            ctx.fillStyle = isOod ? "#e5a93c" : "#ededed";
+            ctx.fillStyle = "#ededed";
           } else {
             const v = Math.round(16 + lum * 221);
             ctx.fillStyle = `rgb(${v}, ${v}, ${v})`;
           }
           ctx.fill();
 
-          ctx.strokeStyle = isHov
-            ? "#ffffff"
-            : l >= 1 && l <= 4
-              ? rgbCss(node.color, 0.42 + 0.58 * lum)
-              : isWin
-                ? isOod
-                  ? "#e5a93c"
-                  : "#47a8ff"
-                : "rgba(237, 237, 237, 0.45)";
-          ctx.lineWidth = (isHov || isWin ? 1.8 : expanded && (l === 3 || l === 4) ? 0.85 : 1.0) * dpr;
+          ctx.strokeStyle =
+            isHov || isSel
+              ? "#ffffff"
+              : l >= 1 && l <= 4
+                ? rgbCss(node.color, 0.42 + 0.58 * lum)
+                : isWin
+                  ? "#47a8ff"
+                  : "rgba(237, 237, 237, 0.45)";
+          ctx.lineWidth =
+            (isHov || isSel || isWin ? 1.8 : denseCol ? 0.65 : expanded && l >= 3 ? 0.85 : 1.0) * dpr;
           ctx.stroke();
 
+          if (isSel) {
+            ctx.beginPath();
+            ctx.arc(node.x, node.y, node.r + 3.6 * dpr, 0, Math.PI * 2);
+            ctx.strokeStyle = "#47a8ff";
+            ctx.lineWidth = 1.5 * dpr;
+            ctx.stroke();
+          }
+
           if (l === 5) {
-            ctx.font = `${isWin ? "600" : "400"} ${(expanded ? 12.5 : 11) * dpr}px "IBM Plex Mono", monospace`;
+            ctx.font = `${isWin || isSel ? "600" : "400"} ${outFontSize}px "IBM Plex Mono", monospace`;
             ctx.textAlign = "left";
             ctx.textBaseline = "middle";
             ctx.fillStyle = isWin
-              ? isOod
-                ? "#e5a93c"
-                : "#47a8ff"
-              : "rgba(161, 161, 166, 0.85)";
-            const pctTxt = st && (isWin || isHov) ? ` ${(node.act * 100).toFixed(0)}%` : "";
-            ctx.fillText(`${n}${pctTxt}`, node.x + node.r + (expanded ? 8 : 6) * dpr, node.y + 0.5 * dpr);
+              ? "#47a8ff"
+              : isSel
+                ? "#ededed"
+                : "rgba(161, 161, 166, 0.85)";
+            const pctTxt = st && (isWin || isHov || isSel || outCount <= 4) ? ` ${(node.act * 100).toFixed(0)}%` : "";
+            ctx.fillText(
+              `${node.shortLabel}${pctTxt}`,
+              node.x + node.r + (expanded ? 8 : 6) * dpr,
+              node.y + 0.5 * dpr
+            );
           }
         }
       }
 
-      // 5. Bottom live hover / active digit readout (shifted slightly left in compact mode so it clears the corner button)
+      // 5. Bottom live hover / selected / active item readout
+      const totalNeurons = specs[1].count + specs[2].count + specs[3].count + specs[4].count + specs[5].count;
+      const itemWord = arch.itemWord || "Digit";
       ctx.save();
       ctx.font = `500 ${(expanded ? 11.5 : 10) * dpr}px "IBM Plex Mono", monospace`;
       ctx.textAlign = "center";
@@ -659,17 +916,29 @@
       const readoutY = H - (expanded ? 18 : 11) * dpr;
       if (hov && layers[hov.layerIdx] && layers[hov.layerIdx][hov.nodeIdx]) {
         const node = layers[hov.layerIdx][hov.nodeIdx];
+        const pct = ((node.rawAct ?? node.act) * 100).toFixed(1);
         ctx.fillStyle = "#ededed";
         ctx.fillText(
-          `${node.label} · activation ${(node.act * 100).toFixed(1)}%`,
+          `${node.label} · ${pct}% · click to inspect`,
+          readoutX,
+          readoutY
+        );
+      } else if (selVisual && layers[selVisual.layerIdx] && layers[selVisual.layerIdx][selVisual.nodeIdx]) {
+        const node = layers[selVisual.layerIdx][selVisual.nodeIdx];
+        const pct = ((node.rawAct ?? node.act) * 100).toFixed(1);
+        ctx.fillStyle = "#47a8ff";
+        ctx.fillText(
+          `Inspecting ${node.label} · ${pct}% · click background to close`,
           readoutX,
           readoutY
         );
       } else if (st) {
         ctx.fillStyle = "rgba(161, 161, 166, 0.85)";
-        const modeHint = expanded ? "all 170 hidden + output neurons · hover any neuron" : "hover any neuron to inspect";
+        const modeHint = expanded
+          ? `all ${totalNeurons} hidden + output neurons · click any neuron`
+          : "click any neuron to inspect";
         ctx.fillText(
-          `Digit #${st.digitIdx + 1}/${st.totalDigits} → ${st.isOod ? "OOD (?)" : `Pred ${st.predLabel}`} · ${modeHint}`,
+          `${itemWord} #${st.digitIdx + 1}/${st.totalDigits} → Pred ${st.predLabel} · ${modeHint}`,
           readoutX,
           readoutY
         );
@@ -677,8 +946,8 @@
         ctx.fillStyle = "rgba(133, 133, 139, 0.78)";
         ctx.fillText(
           expanded
-            ? "Full HardenedCNN topology (Input 784 minimized · 24 → 24 → 48 → 64 → 10)"
-            : "Draw digits or choose 2026 to inspect all 6 HardenedCNN layers",
+            ? `Full ${arch.modelName} topology (Input 784 minimized) · click any neuron to inspect`
+            : "Click any neuron to inspect what it represents",
           readoutX,
           readoutY
         );
@@ -689,6 +958,7 @@
 
   root.DigitScopeXRay = {
     FILTER_PALETTE,
+    DEFAULT_DIGITS_ARCH,
     rgbCss,
     renderGrayDigit,
     renderColoredDecomposition,

@@ -128,16 +128,25 @@ def test_glassbox_multi_output_onnx_parity(tmp_path: Path, batch_size: int) -> N
         (batch_size, 24),
         (batch_size, 48),
         (batch_size, 64),
+        (batch_size, 24, 28, 28),
+        (batch_size, 24, 14, 14),
+        (batch_size, 48, 14, 14),
+        (batch_size, 64, 7, 7),
     ]
 
-    assert len(ort_outputs) == 10
+    assert len(ort_outputs) == 14
     for pt_out, ort_out, shape in zip(pt_outputs, ort_outputs, expected_shapes):
         assert ort_out.shape == shape
         np.testing.assert_allclose(ort_out, pt_out, atol=1e-5, rtol=1e-5)
 
+    # Verify fc1_spatial sums exactly to the pre-ReLU embedding
+    fc1_bias = backbone.fc1.bias.detach().numpy()[None, :]
+    reconstructed_emb = np.maximum(0.0, ort_outputs[13].sum(axis=(2, 3)) + fc1_bias)
+    np.testing.assert_allclose(reconstructed_emb, ort_outputs[9], atol=1e-5, rtol=1e-5)
+
 
 def test_exported_web_glassbox_onnx_parity() -> None:
-    """If web/models/hardened_glassbox.onnx exists, verify all 10 named outputs work."""
+    """If web/models/hardened_glassbox.onnx exists, verify all 14 named outputs work."""
     if not DEFAULT_GLASSBOX_ONNX_PATH.exists():
         pytest.skip("Export web/models/hardened_glassbox.onnx via calibrate_and_umap.py first.")
 
@@ -154,6 +163,10 @@ def test_exported_web_glassbox_onnx_parity() -> None:
         "conv2_energy",
         "conv3_energy",
         "embedding",
+        "conv1_maps",
+        "conv2_maps",
+        "conv3_maps",
+        "fc1_spatial",
     ]
 
     rng = np.random.default_rng(77)
@@ -170,6 +183,10 @@ def test_exported_web_glassbox_onnx_parity() -> None:
         (3, 24),
         (3, 48),
         (3, 64),
+        (3, 24, 28, 28),
+        (3, 24, 14, 14),
+        (3, 48, 14, 14),
+        (3, 64, 7, 7),
     ]
     for ort_out, shape in zip(ort_outputs, expected_shapes):
         assert ort_out.shape == shape

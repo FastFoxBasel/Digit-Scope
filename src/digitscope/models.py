@@ -218,6 +218,10 @@ class GlassBoxWrapper(nn.Module):
     8. conv2_energy:     [B, 24]         (mean spatial activation across all 24 conv2 channels)
     9. conv3_energy:     [B, 48]         (mean spatial activation across all 48 conv3 channels)
     10. embedding:       [B, 64]         (fc1 64-dim latent representation)
+    11. conv1_maps:      [B, 24, 28, 28] (all 24 live conv1 spatial maps for per-neuron inspection)
+    12. conv2_maps:      [B, 24, 14, 14] (all 24 live conv2 spatial maps for per-neuron inspection)
+    13. conv3_maps:      [B, 48, 14, 14] (all 48 live conv3 spatial maps for per-neuron inspection)
+    14. fc1_spatial:     [B, 64, 7, 7]   (exact signed 7x7 spatial evidence feeding each fc1 neuron)
     """
 
     def __init__(
@@ -256,8 +260,31 @@ class GlassBoxWrapper(nn.Module):
         torch.Tensor,
         torch.Tensor,
         torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
     ]:
-        logits, emb, c1, c2, c3 = self.backbone.forward_all_layers(x)
+        # Compute conv stages + exact per-position FC1 evidence once (avoids duplicating fc1.weight in ONNX)
+        b = self.backbone
+        c1 = F.relu(b.bn1(b.conv1(x)))                    # [B, 24, 28, 28]
+        c2 = F.max_pool2d(F.relu(b.bn2(b.conv2(c1))), 2)  # [B, 24, 14, 14]
+        c3 = F.relu(b.bn3(b.conv3(c2)))                   # [B, 48, 14, 14]
+        pooled = F.max_pool2d(c3, 2)                      # [B, 48, 7, 7]
+
+        # Exact spatial decomposition of fc1(pooled.flatten(1)):
+        # E[n, k, y, x] = sum_c W_fc1[k, c, y, x] * pooled[n, c, y, x]
+        p_pos = pooled.reshape(x.size(0), 48, 49).permute(0, 2, 1).unsqueeze(2)  # [B, 49, 1, 48]
+        w_pos = b.fc1.weight.reshape(b.EMBEDDING_DIM, 48, 49).permute(2, 1, 0).unsqueeze(0)  # [1, 49, 48, 64]
+        fc1_spatial = (
+            torch.matmul(p_pos, w_pos)
+            .squeeze(2)
+            .permute(0, 2, 1)
+            .reshape(x.size(0), b.EMBEDDING_DIM, 7, 7)
+        )
+        emb = F.relu(fc1_spatial.sum(dim=(2, 3)) + b.fc1.bias)  # [B, 64]
+        logits = b.fc2(b.drop(emb))                              # [B, 10]
+
         cal_logits = self.scaler(logits)
         calibrated_probs = F.softmax(cal_logits, dim=1)
         ood_score = self.ood_head(emb, calibrated_probs)
@@ -279,6 +306,10 @@ class GlassBoxWrapper(nn.Module):
             conv2_energy,
             conv3_energy,
             emb,
+            c1,
+            c2,
+            c3,
+            fc1_spatial,
         )
 
 

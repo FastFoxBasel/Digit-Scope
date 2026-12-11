@@ -1,14 +1,29 @@
-/* DigitScope — 3-Second 3D MNIST Paper-Tube Free-Fall Intro (Pure WebGL + 2D Fallback) */
+/* FeatureScope — 3D Mixed MNIST + Fashion-MNIST Spiral Intro (Pure WebGL + 2D Fallback)
+ * Phase 1: Infinitely spins horizontally with zero inward movement until "Enter studio" is clicked.
+ * Phase 2: Button fades out, camera zooms inward for 2s, and scene dims cleanly to pure black
+ *          so only "FeatureScope" remains visible at the end before revealing the studio.
+ */
 
 (function () {
-  const INTRO_DURATION_MS = 3000;
-  const SPRITE_URL = "./assets/mnist_samples.png";
-  const META_URL = "./assets/mnist_samples.json";
+  const INTRO_DURATION_MS = 2000;
+  const END_HOLD_MS = 260;
+  const MNIST_SPRITE_URL = "./assets/mnist_samples.png?v=fs3";
+  const FASHION_SPRITE_URL = "./assets/fashion_samples.png?v=fs3";
+
+  function loadSprite(url) {
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      image.crossOrigin = "anonymous";
+      image.onload = () => resolve(image);
+      image.onerror = reject;
+      image.src = url;
+    });
+  }
 
   // -------------------------------------------------------------------------
-  // 1. Build High-Res 2048x2048 Archival Printed-Paper Atlas (8x8 = 64 sheets)
+  // 1. Build High-Res 2048x2048 Mixed MNIST + Fashion-MNIST Atlas (8x8 = 64 tiles)
   // -------------------------------------------------------------------------
-  function buildPaperAtlas(spriteImg, metaList) {
+  function buildMixedDatasetAtlas(mnistImg, fashionImg) {
     const GRID = 8;
     const CELL = 256;
     const atlas = document.createElement("canvas");
@@ -16,164 +31,57 @@
     atlas.height = GRID * CELL;
     const ctx = atlas.getContext("2d");
 
-    // Reusable 28x28 scratch canvas for crisp dark-ink digit rendering
-    const digitSrc = document.createElement("canvas");
-    digitSrc.width = 28;
-    digitSrc.height = 28;
-    const digitSrcCtx = digitSrc.getContext("2d", { willReadFrequently: true });
+    // Reusable 28x28 scratch canvas to isolate individual tiles cleanly
+    const tileCanvas = document.createElement("canvas");
+    tileCanvas.width = 28;
+    tileCanvas.height = 28;
+    const tileCtx = tileCanvas.getContext("2d", { willReadFrequently: true });
 
-    const digitInk = document.createElement("canvas");
-    digitInk.width = 28;
-    digitInk.height = 28;
-    const digitInkCtx = digitInk.getContext("2d");
-
-    const paperTones = [
-      [246, 241, 231],
-      [240, 234, 222],
-      [249, 246, 239],
-      [235, 228, 215],
-      [243, 238, 228],
-    ];
-
-    // Deterministic pseudo-random helper
-    let rngState = 1337;
-    function rand() {
-      rngState = (rngState * 1664525 + 1013904223) >>> 0;
-      return rngState / 4294967296;
-    }
-
-    // Subtle reusable fiber grain tile
-    const grainCanvas = document.createElement("canvas");
-    grainCanvas.width = 64;
-    grainCanvas.height = 64;
-    const grainCtx = grainCanvas.getContext("2d");
-    const grainData = grainCtx.createImageData(64, 64);
-    for (let i = 0; i < grainData.data.length; i += 4) {
-      const v = rand() > 0.5 ? 255 : 40;
-      grainData.data[i] = v;
-      grainData.data[i + 1] = v - 4;
-      grainData.data[i + 2] = v - 10;
-      grainData.data[i + 3] = Math.floor(rand() * 14);
-    }
-    grainCtx.putImageData(grainData, 0, 0);
-    const grainPattern = ctx.createPattern(grainCanvas, "repeat");
+    const pad = Math.round(CELL * 0.06);
+    const drawSize = CELL - pad * 2;
 
     for (let slot = 0; slot < GRID * GRID; slot++) {
       const row = Math.floor(slot / GRID);
       const col = slot % GRID;
       const ox = col * CELL;
       const oy = row * CELL;
-      const meta = metaList && metaList[slot] ? metaList[slot] : { index: slot * 137, label: slot % 10 };
 
-      // Paper base with slight warm archival tonal variation per sheet
-      const tone = paperTones[slot % paperTones.length];
-      const delta = Math.floor((rand() - 0.5) * 8);
-      const r = Math.min(255, Math.max(210, tone[0] + delta));
-      const g = Math.min(255, Math.max(205, tone[1] + delta));
-      const b = Math.min(255, Math.max(195, tone[2] + delta));
+      // Alternate 50/50 between MNIST (even slots) and Fashion-MNIST (odd slots)
+      const useFashion = slot % 2 === 1;
+      let srcImg = useFashion ? fashionImg : mnistImg;
+      if (!srcImg) srcImg = mnistImg || fashionImg;
+
+      const srcIndex = Math.floor(slot / 2) % 64;
+      const srcRow = Math.floor(srcIndex / GRID);
+      const srcCol = srcIndex % GRID;
 
       ctx.save();
       ctx.beginPath();
       ctx.rect(ox, oy, CELL, CELL);
       ctx.clip();
 
-      // Base warm cotton paper fill
-      ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+      // Pure black 28x28 background
+      ctx.fillStyle = "#000000";
       ctx.fillRect(ox, oy, CELL, CELL);
 
-      // Soft paper aging gradient across sheet
-      const grad = ctx.createLinearGradient(ox, oy, ox + CELL, oy + CELL);
-      grad.addColorStop(0, "rgba(255, 255, 255, 0.22)");
-      grad.addColorStop(0.55, "rgba(0, 0, 0, 0)");
-      grad.addColorStop(1, "rgba(65, 52, 34, 0.12)");
-      ctx.fillStyle = grad;
-      ctx.fillRect(ox, oy, CELL, CELL);
-
-      // Subtle paper fiber grain
-      ctx.fillStyle = grainPattern;
-      ctx.fillRect(ox, oy, CELL, CELL);
-
-      // Archival inner registration border & ruled lines
-      ctx.strokeStyle = "rgba(30, 36, 48, 0.14)";
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(ox + 12, oy + 12, CELL - 24, CELL - 24);
-
-      // Faint grid behind digit (like lab notebook / graph paper)
-      ctx.strokeStyle = "rgba(30, 58, 92, 0.06)";
-      ctx.lineWidth = 1;
-      for (let gx = ox + 44; gx < ox + CELL - 24; gx += 28) {
-        ctx.beginPath();
-        ctx.moveTo(gx, oy + 40);
-        ctx.lineTo(gx, oy + CELL - 38);
-        ctx.stroke();
-      }
-      for (let gy = oy + 44; gy < oy + CELL - 38; gy += 28) {
-        ctx.beginPath();
-        ctx.moveTo(ox + 24, gy);
-        ctx.lineTo(ox + CELL - 24, gy);
-        ctx.stroke();
-      }
-
-      // Header print metadata
-      ctx.fillStyle = "rgba(28, 34, 46, 0.56)";
-      ctx.font = '600 12px "JetBrains Mono", monospace';
-      ctx.textBaseline = "top";
-      ctx.fillText(`MNIST #${String(meta.index).padStart(4, "0")}`, ox + 20, oy + 20);
-
-      // Occasional subtle crimson archival dot (foreshadowing DigitScope error flags)
-      if (slot % 11 === 3) {
-        ctx.fillStyle = "rgba(220, 38, 68, 0.82)";
-        ctx.beginPath();
-        ctx.arc(ox + CELL - 24, oy + 26, 4.5, 0, Math.PI * 2);
-        ctx.fill();
+      if (srcImg) {
+        tileCtx.clearRect(0, 0, 28, 28);
+        tileCtx.drawImage(srcImg, srcCol * 28, srcRow * 28, 28, 28, 0, 0, 28, 28);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(tileCanvas, 0, 0, 28, 28, ox + pad, oy + pad, drawSize, drawSize);
       } else {
-        ctx.fillStyle = "rgba(28, 34, 46, 0.36)";
-        ctx.fillText("28×28", ox + CELL - 58, oy + 20);
-      }
-
-      // Render real MNIST digit in rich dark charcoal ink onto paper
-      if (spriteImg) {
-        digitSrcCtx.clearRect(0, 0, 28, 28);
-        digitSrcCtx.drawImage(spriteImg, col * 28, row * 28, 28, 28, 0, 0, 28, 28);
-        const srcPixels = digitSrcCtx.getImageData(0, 0, 28, 28).data;
-        const inkImg = digitInkCtx.createImageData(28, 28);
-        for (let p = 0; p < 28 * 28; p++) {
-          const v = srcPixels[p * 4]; // 0 = background, 255 = bright digit stroke
-          // Boost contrast slightly so toner ink looks crisp on warm paper
-          const alpha = Math.min(255, Math.floor(Math.pow(v / 255, 0.82) * 242));
-          inkImg.data[p * 4] = 17;
-          inkImg.data[p * 4 + 1] = 21;
-          inkImg.data[p * 4 + 2] = 30;
-          inkImg.data[p * 4 + 3] = alpha;
-        }
-        digitInkCtx.putImageData(inkImg, 0, 0);
-
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = "high";
-        const pad = 42;
-        const size = CELL - pad * 2;
-        ctx.drawImage(digitInk, ox + pad, oy + pad + 2, size, size);
-      } else {
-        // Fallback crisp digit if sprite failed to load
-        ctx.fillStyle = "#141822";
-        ctx.font = '700 132px "Space Grotesk", sans-serif';
+        // Offline fallback silhouette if sprite PNGs failed to load
+        ctx.fillStyle = "#ededed";
+        ctx.font = '600 120px "IBM Plex Mono", monospace';
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(String(meta.label), ox + CELL / 2, oy + CELL / 2 + 4);
-        ctx.textAlign = "left";
+        ctx.fillText(String(slot % 10), ox + CELL / 2, oy + CELL / 2);
       }
 
-      // Footer stamp
-      ctx.fillStyle = "rgba(28, 34, 46, 0.48)";
-      ctx.font = '600 11px "JetBrains Mono", monospace';
-      ctx.textBaseline = "bottom";
-      ctx.fillText(`LABEL: ${meta.label}`, ox + 20, oy + CELL - 18);
-      ctx.fillText("TENSOR [1,28,28]", ox + CELL - 128, oy + CELL - 18);
-
-      // Subtle dark edge bevel around each printed sheet
-      ctx.strokeStyle = "rgba(18, 16, 12, 0.25)";
-      ctx.lineWidth = 4;
-      ctx.strokeRect(ox + 2, oy + 2, CELL - 4, CELL - 4);
+      // Subtle hairline tile frame so adjacent black 28x28 tiles remain crisp on cylinder wall
+      ctx.strokeStyle = "rgba(237, 237, 237, 0.14)";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(ox + 1, oy + 1, CELL - 2, CELL - 2);
 
       ctx.restore();
     }
@@ -182,7 +90,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // 2. WebGL 3D Cylindrical Paper-Tube Geometry & Shaders
+  // 2. WebGL 3D Cylindrical Spiral Geometry & Shaders
   // -------------------------------------------------------------------------
   const VERT_SRC = `
     precision mediump float;
@@ -198,39 +106,37 @@
     uniform float uFovScale;
     uniform float uLoopLen;
     uniform float uRadius;
+    uniform float uZoomActive;
     uniform vec2 uCardArcHeight; // x = angular half-span (rad), y = z height
 
     varying vec2 vAtlasUV;
     varying vec2 vLocalUV;
     varying float vDepth;
-    varying float vFlutter;
     varying float vAngle;
 
     void main() {
       float thetaCenter = aParams.x;
       float seed = aParams.z;
 
-      // Wrap z seamlessly along the tube so camera falls endlessly forward (-Z -> 0)
+      // Wrap z seamlessly along the tube; stays fixed while uTravel == 0
       float zSpan = uLoopLen;
       float zMod = mod(aParams.y + uTravel, zSpan);
       float zCenter = zMod - (zSpan - 1.2); // range roughly [-(zSpan-1.2), +1.2]
 
-      // Subtle paper flutter/curl as rushing air hits the sheet edge
-      float flutterWave = sin(uTime * 6.5 + seed * 24.0 + aLocalUV.x * 3.1) * 0.055;
-      float cornerCurl = (1.0 - aLocalUV.y) * (aLocalUV.x - 0.5) * 0.09 * sin(uTime * 4.2 + seed * 17.0);
-      float radialOffset = flutterWave * (1.0 - aLocalUV.y) + cornerCurl + (fract(seed * 7.13) - 0.5) * 0.14;
+      // Minimal radial variation; gentle air flutter activates during inward zoom
+      float flutterWave = sin(uTime * 5.2 + seed * 24.0 + aLocalUV.x * 3.1) * 0.04 * uZoomActive;
+      float radialOffset = flutterWave * (1.0 - aLocalUV.y) + (fract(seed * 7.13) - 0.5) * 0.08;
 
       // Local curved position on the inside wall of the cylinder
       float angle = thetaCenter + (aLocalUV.x - 0.5) * uCardArcHeight.x;
       float r = uRadius + radialOffset;
       float x = r * cos(angle);
       float y = r * sin(angle);
-      // v=0 (top of digit) sits deeper into tube (-Z), v=1 (bottom) closer to camera (+Z)
       float z = zCenter + (aLocalUV.y - 0.5) * uCardArcHeight.y;
 
-      // Gentle camera sway & free-fall spiral roll
-      float camX = sin(uTime * 1.4) * 0.18;
-      float camY = cos(uTime * 1.1) * 0.14;
+      // Keep camera centered during horizontal spin; subtle sway during dive
+      float camX = sin(uTime * 1.4) * 0.14 * uZoomActive;
+      float camY = cos(uTime * 1.1) * 0.11 * uZoomActive;
       float rx = x - camX;
       float ry = y - camY;
 
@@ -252,13 +158,12 @@
 
       gl_Position = clip;
 
-      // Inset slightly inside atlas cell to avoid mipmap bleeding across tiles
-      float inset = 0.003;
+      // Inset slightly inside atlas cell to prevent mipmap bleeding across neighboring tiles
+      float inset = 0.004;
       vec2 paddedLocal = mix(vec2(inset), vec2(1.0 - inset), aLocalUV);
       vAtlasUV = aTileBase + paddedLocal / 8.0;
       vLocalUV = aLocalUV;
       vDepth = -z;
-      vFlutter = radialOffset;
       vAngle = angle + uRoll;
     }
   `;
@@ -273,30 +178,27 @@
     varying vec2 vAtlasUV;
     varying vec2 vLocalUV;
     varying float vDepth;
-    varying float vFlutter;
     varying float vAngle;
 
     void main() {
-      vec3 paper = texture2D(uAtlas, vAtlasUV).rgb;
+      vec3 texCol = texture2D(uAtlas, vAtlasUV).rgb;
 
-      // Subtle paper edge shading & flutter fold highlight
+      // Crisp border falloff at card edges
       vec2 edgeDist = min(vLocalUV, 1.0 - vLocalUV);
-      float edgeAO = smoothstep(0.0, 0.045, min(edgeDist.x, edgeDist.y));
-      float sheen = 1.0 + vFlutter * 1.45;
+      float edgeAO = smoothstep(0.0, 0.035, min(edgeDist.x, edgeDist.y));
 
-      // Directional rim lighting around cylinder + warm near-camera illumination
-      float dirLight = 0.80 + 0.22 * sin(vAngle + 0.9);
-      float nearLight = 0.42 + 0.72 * exp(-max(vDepth, 0.0) * 0.065);
-      vec3 lit = paper * dirLight * nearLight * sheen * mix(0.76, 1.0, edgeAO);
+      // Balanced cylindrical rim lighting so white 28x28 glyphs & garments pop against pure black
+      float dirLight = 0.86 + 0.14 * sin(vAngle + 0.9);
+      float nearLight = 0.56 + 0.58 * exp(-max(vDepth, 0.0) * 0.055);
+      vec3 lit = texCol * dirLight * nearLight * mix(0.82, 1.0, edgeAO);
 
-      // Exponential atmospheric fog into DigitScope's dark cyan-obsidian void (NaN-safe without pow)
-      vec3 fogColor = vec3(0.027, 0.035, 0.059); // #07090f
-      vec3 coreTint = vec3(0.045, 0.095, 0.165);
-      float normDepth = max(vDepth, 0.0) / (uLoopLen * 0.56);
+      // Exponential depth fog into pure black void
+      vec3 fogColor = vec3(0.0, 0.0, 0.0);
+      vec3 coreTint = vec3(0.012, 0.014, 0.018);
+      float normDepth = max(vDepth, 0.0) / (uLoopLen * 0.58);
       float fogFactor = 1.0 - exp(-(normDepth * normDepth));
       vec3 finalFog = mix(coreTint, fogColor, smoothstep(0.35, 1.0, fogFactor));
 
-      // Fade out cleanly if a sheet passes right behind the lens
       float nearFade = smoothstep(0.35, 1.15, vDepth);
       vec3 col = mix(lit, finalFog, clamp(fogFactor, 0.0, 1.0));
       col *= nearFade * uFade;
@@ -317,8 +219,8 @@
   }
 
   function createTubeGeometry(numRings, cardsPerRing, ringSpacing) {
-    const SUB_X = 3; // horizontal curvature subdivisions per paper sheet
-    const SUB_Y = 2; // vertical flutter subdivisions per paper sheet
+    const SUB_X = 3; // horizontal curvature subdivisions per tile
+    const SUB_Y = 2; // vertical subdivisions per tile
 
     const params = [];
     const localUVs = [];
@@ -334,6 +236,7 @@
       for (let c = 0; c < cardsPerRing; c++) {
         const theta = (c / cardsPerRing) * Math.PI * 2 + stagger;
         const cardIdx = ring * cardsPerRing + c;
+        // 13 is odd & coprime to 64, guaranteeing MNIST (even) / Fashion (odd) alternation around each ring
         const slot = (cardIdx * 13 + ring * 7) % 64;
         const tileCol = (slot % 8) / 8;
         const tileRow = Math.floor(slot / 8) / 8;
@@ -376,8 +279,7 @@
   // -------------------------------------------------------------------------
   // 3. Fallback 2D Canvas Tunnel (if WebGL is unavailable)
   // -------------------------------------------------------------------------
-  function startFallback2DTunnel(canvas, atlas, onProgress, onComplete) {
-    // Replace canvas if a WebGL context was already requested on it (HTML5 spec locks context type)
+  function startFallback2DTunnel(canvas, atlas, onComplete) {
     let targetCanvas = canvas;
     let ctx = targetCanvas.getContext("2d");
     if (!ctx && targetCanvas.parentNode) {
@@ -387,26 +289,33 @@
       ctx = targetCanvas.getContext("2d");
     }
     if (!ctx) {
-      onComplete();
-      return () => {};
+      return {
+        triggerZoom: () => onComplete(),
+        stop: () => {},
+      };
     }
 
     const startTime = performance.now();
+    let zoomStartTime = null;
     let rafId = 0;
     let stopped = false;
 
     const cards = Array.from({ length: 72 }, (_, i) => ({
-      angle: ((i % 12) / 12) * Math.PI * 2 + (Math.floor(i / 12) % 2) * 0.26,
-      z: 2 + Math.floor(i / 12) * 2.4 + (i % 3) * 0.25,
+      baseAngle: ((i % 12) / 12) * Math.PI * 2 + (Math.floor(i / 12) % 2) * 0.26,
+      z: 2.2 + Math.floor(i / 12) * 2.4 + (i % 3) * 0.25,
       slot: (i * 11) % 64,
     }));
+
+    function triggerZoom() {
+      if (stopped || zoomStartTime !== null) return;
+      zoomStartTime = performance.now();
+    }
 
     function frame(now) {
       if (stopped) return;
       try {
         const elapsed = now - startTime;
-        const p = Math.min(1, elapsed / INTRO_DURATION_MS);
-        onProgress(p);
+        const tSec = elapsed / 1000;
 
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const w = Math.floor(window.innerWidth * dpr);
@@ -416,42 +325,56 @@
           targetCanvas.height = h;
         }
 
-        ctx.fillStyle = "#07090f";
+        ctx.fillStyle = "#000000";
         ctx.fillRect(0, 0, w, h);
+
+        let p = 0;
+        let fade = Math.min(1, elapsed / 260);
+        let spinOffset = tSec * 0.42;
+
+        if (zoomStartTime !== null) {
+          const zoomElapsed = now - zoomStartTime;
+          const zoomSec = zoomElapsed / 1000;
+          p = Math.min(1, zoomElapsed / INTRO_DURATION_MS);
+          const speed = Math.pow(p, 2.1) * 0.55;
+          cards.forEach((c) => {
+            c.z -= speed;
+            if (c.z < 0.35) c.z += 15;
+          });
+          // Dim linearly to pure black over the 2s zoom so only "FeatureScope" remains visible
+          fade = Math.max(0, 1 - p);
+        }
 
         const cx = w / 2;
         const cy = h / 2;
-        const speed = 0.08 + p * 0.22;
-
-        cards.forEach((c) => {
-          c.z -= speed;
-          if (c.z < 0.35) c.z += 15;
-        });
-        cards.sort((a, b) => b.z - a.z);
-
         const focal = Math.min(w, h) * 0.9;
-        for (const c of cards) {
+        const sorted = [...cards].sort((a, b) => b.z - a.z);
+
+        for (const c of sorted) {
           const scale = focal / c.z;
           const r = 1.9 * scale;
-          const x = cx + Math.cos(c.angle + p * 0.35) * r;
-          const y = cy + Math.sin(c.angle + p * 0.35) * r;
+          const ang = c.baseAngle + spinOffset;
+          const x = cx + Math.cos(ang) * r;
+          const y = cy + Math.sin(ang) * r;
           const sz = 0.72 * scale;
-          const alpha = Math.min(1, Math.max(0, 1 - c.z / 15));
+          const depthAlpha = Math.min(1, Math.max(0, 1 - c.z / 15));
           ctx.save();
-          ctx.globalAlpha = alpha;
+          ctx.globalAlpha = depthAlpha * fade;
           ctx.translate(x, y);
-          ctx.rotate(c.angle + Math.PI / 2 + p * 0.35);
+          ctx.rotate(ang + Math.PI / 2);
           const sx = (c.slot % 8) * 256;
           const sy = Math.floor(c.slot / 8) * 256;
           ctx.drawImage(atlas, sx, sy, 256, 256, -sz / 2, -sz / 2, sz, sz);
           ctx.restore();
         }
 
-        if (p < 1) {
-          rafId = requestAnimationFrame(frame);
-        } else {
+        if (zoomStartTime !== null && p >= 1) {
+          ctx.fillStyle = "#000000";
+          ctx.fillRect(0, 0, w, h);
           onComplete();
+          return;
         }
+        rafId = requestAnimationFrame(frame);
       } catch (err) {
         console.error("2D fallback tunnel error:", err);
         onComplete();
@@ -459,29 +382,32 @@
     }
 
     rafId = requestAnimationFrame(frame);
-    return () => {
-      stopped = true;
-      cancelAnimationFrame(rafId);
+    return {
+      triggerZoom,
+      stop: () => {
+        stopped = true;
+        cancelAnimationFrame(rafId);
+      },
     };
   }
 
   // -------------------------------------------------------------------------
   // 4. WebGL Tunnel Controller
   // -------------------------------------------------------------------------
-  function startWebGLTunnel(canvas, atlas, onProgress, onComplete) {
+  function startWebGLTunnel(canvas, atlas, onComplete) {
     const gl = canvas.getContext("webgl", {
       antialias: true,
       alpha: false,
       powerPreference: "high-performance",
     });
     if (!gl) {
-      return startFallback2DTunnel(canvas, atlas, onProgress, onComplete);
+      return startFallback2DTunnel(canvas, atlas, onComplete);
     }
 
     const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
     const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
     if (!vs || !fs) {
-      return startFallback2DTunnel(canvas, atlas, onProgress, onComplete);
+      return startFallback2DTunnel(canvas, atlas, onComplete);
     }
 
     const prog = gl.createProgram();
@@ -490,7 +416,7 @@
     gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
       console.error("WebGL link error:", gl.getProgramInfoLog(prog));
-      return startFallback2DTunnel(canvas, atlas, onProgress, onComplete);
+      return startFallback2DTunnel(canvas, atlas, onComplete);
     }
     gl.useProgram(prog);
 
@@ -522,7 +448,7 @@
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geo.indices, gl.STATIC_DRAW);
 
-    // Upload 2048x2048 paper atlas texture with mipmaps + anisotropy
+    // Upload 2048x2048 mixed dataset atlas texture with mipmaps + anisotropy
     const tex = gl.createTexture();
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -550,6 +476,7 @@
     const uFovScale = gl.getUniformLocation(prog, "uFovScale");
     const uLoopLen = gl.getUniformLocation(prog, "uLoopLen");
     const uRadius = gl.getUniformLocation(prog, "uRadius");
+    const uZoomActive = gl.getUniformLocation(prog, "uZoomActive");
     const uCardArcHeight = gl.getUniformLocation(prog, "uCardArcHeight");
     const uAtlas = gl.getUniformLocation(prog, "uAtlas");
     const uFade = gl.getUniformLocation(prog, "uFade");
@@ -562,11 +489,20 @@
     gl.disable(gl.CULL_FACE);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
-    gl.clearColor(0.027, 0.035, 0.059, 1.0);
+    gl.clearColor(0.0, 0.0, 0.0, 1.0);
 
     const startTime = performance.now();
+    let zoomStartTime = null;
+    let rollAtZoom = 0;
+    let currentRoll = 0;
     let rafId = 0;
     let stopped = false;
+
+    function triggerZoom() {
+      if (stopped || zoomStartTime !== null) return;
+      zoomStartTime = performance.now();
+      rollAtZoom = currentRoll;
+    }
 
     function resize() {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -585,19 +521,31 @@
         resize();
 
         const elapsed = now - startTime;
-        const p = Math.min(1, elapsed / INTRO_DURATION_MS);
         const tSec = elapsed / 1000;
-        onProgress(p);
 
-        // Smooth accelerating free-fall distance down the paper shaft (~30 sheets deep)
-        const easeIn = p * p * (1.8 - 0.8 * p);
-        const travel = tSec * 7.2 + easeIn * 18.0;
+        let p = 0;
+        let travel = 0;
+        let roll = tSec * 0.42;
+        let fovScale = 1.48;
+        let fade = Math.min(1, elapsed / 260);
+        let zoomActive = 0;
 
-        // Gentle spiral roll + exhilarating end-dive FOV widening
-        const roll = p * 0.42 + Math.sin(tSec * 1.3) * 0.05;
-        const endSurge = Math.max(0, (p - 0.78) / 0.22);
-        const fovScale = 1.48 - endSurge * endSurge * 0.48;
-        const fadeIn = Math.min(1, elapsed / 260);
+        if (zoomStartTime !== null) {
+          const zoomElapsed = now - zoomStartTime;
+          const zoomSec = zoomElapsed / 1000;
+          p = Math.min(1, zoomElapsed / INTRO_DURATION_MS);
+
+          // Inward dive starts at zero velocity on click and accelerates throughout
+          travel = Math.pow(p, 2.75) * 58.0;
+          roll = rollAtZoom + zoomSec * 0.42 + Math.pow(p, 2.4) * 0.75;
+          fovScale = 1.48 - Math.pow(p, 3.0) * 0.52;
+
+          // Screen dims linearly to pure black over the 2s zoom
+          fade = Math.max(0, 1 - p);
+          zoomActive = Math.min(1, zoomSec / 0.35);
+        }
+
+        currentRoll = roll;
 
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         gl.uniform1f(uTravel, travel);
@@ -605,15 +553,17 @@
         gl.uniform1f(uAspect, canvas.width / canvas.height);
         gl.uniform1f(uRoll, roll);
         gl.uniform1f(uFovScale, fovScale);
-        gl.uniform1f(uFade, fadeIn);
+        gl.uniform1f(uZoomActive, zoomActive);
+        gl.uniform1f(uFade, fade);
 
         gl.drawElements(gl.TRIANGLES, geo.indices.length, gl.UNSIGNED_SHORT, 0);
 
-        if (p < 1) {
-          rafId = requestAnimationFrame(frame);
-        } else {
+        if (zoomStartTime !== null && p >= 1) {
+          gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
           onComplete();
+          return;
         }
+        rafId = requestAnimationFrame(frame);
       } catch (err) {
         console.error("WebGL tunnel render error:", err);
         onComplete();
@@ -622,17 +572,20 @@
 
     rafId = requestAnimationFrame(frame);
 
-    return () => {
-      stopped = true;
-      cancelAnimationFrame(rafId);
-      gl.deleteTexture(tex);
-      gl.deleteBuffer(bParams);
-      gl.deleteBuffer(bUVs);
-      gl.deleteBuffer(bTiles);
-      gl.deleteBuffer(idxBuf);
-      gl.deleteProgram(prog);
-      gl.deleteShader(vs);
-      gl.deleteShader(fs);
+    return {
+      triggerZoom,
+      stop: () => {
+        stopped = true;
+        cancelAnimationFrame(rafId);
+        gl.deleteTexture(tex);
+        gl.deleteBuffer(bParams);
+        gl.deleteBuffer(bUVs);
+        gl.deleteBuffer(bTiles);
+        gl.deleteBuffer(idxBuf);
+        gl.deleteProgram(prog);
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+      },
     };
   }
 
@@ -640,33 +593,21 @@
   // 5. Asset Loader & Public Intro Orchestrator
   // -------------------------------------------------------------------------
   let cachedAtlas = null;
-  let activeStop = null;
+  let activeController = null;
+  let activeCleanup = null;
   let isPlaying = false;
 
-  async function getPaperAtlas() {
+  async function getMixedDatasetAtlas() {
     if (cachedAtlas) return cachedAtlas;
 
-    let spriteImg = null;
-    let metaList = null;
+    const [mnistRes, fashionRes] = await Promise.allSettled([
+      loadSprite(MNIST_SPRITE_URL),
+      loadSprite(FASHION_SPRITE_URL),
+    ]);
+    const mnistImg = mnistRes.status === "fulfilled" ? mnistRes.value : null;
+    const fashionImg = fashionRes.status === "fulfilled" ? fashionRes.value : null;
 
-    try {
-      const [img, metaRes] = await Promise.all([
-        new Promise((resolve, reject) => {
-          const image = new Image();
-          image.crossOrigin = "anonymous";
-          image.onload = () => resolve(image);
-          image.onerror = reject;
-          image.src = SPRITE_URL;
-        }),
-        fetch(META_URL).then((r) => (r.ok ? r.json() : null)),
-      ]);
-      spriteImg = img;
-      metaList = metaRes;
-    } catch {
-      // Graceful fallback if opened offline/file://
-    }
-
-    cachedAtlas = buildPaperAtlas(spriteImg, metaList);
+    cachedAtlas = buildMixedDatasetAtlas(mnistImg, fashionImg);
     return cachedAtlas;
   }
 
@@ -674,12 +615,17 @@
     if (!isPlaying) return;
     isPlaying = false;
 
-    if (activeStop) {
-      activeStop();
-      activeStop = null;
+    if (activeCleanup) {
+      activeCleanup();
+      activeCleanup = null;
     }
 
-    const cleanup = () => {
+    if (activeController) {
+      activeController.stop();
+      activeController = null;
+    }
+
+    const cleanupDom = () => {
       overlayEl.classList.add("is-done");
       overlayEl.style.display = "none";
       document.body.classList.remove("intro-active");
@@ -689,19 +635,20 @@
     if (typeof gsap !== "undefined") {
       gsap.to(overlayEl, {
         opacity: 0,
-        scale: 1.12,
+        scale: 1.06,
         duration: 0.45,
         ease: "power2.inOut",
-        onComplete: cleanup,
+        onComplete: cleanupDom,
       });
     } else {
-      cleanup();
+      cleanupDom();
     }
   }
 
   async function runIntro({ onReveal } = {}) {
     const overlayEl = document.getElementById("intro-overlay");
     const canvas = document.getElementById("intro-canvas");
+    const enterBtn = document.getElementById("intro-enter-btn");
     const skipBtn = document.getElementById("intro-skip-btn");
 
     if (!overlayEl || !canvas) {
@@ -710,9 +657,13 @@
       return;
     }
 
-    if (activeStop) {
-      activeStop();
-      activeStop = null;
+    if (activeCleanup) {
+      activeCleanup();
+      activeCleanup = null;
+    }
+    if (activeController) {
+      activeController.stop();
+      activeController = null;
     }
 
     isPlaying = true;
@@ -722,43 +673,90 @@
     overlayEl.style.opacity = "1";
     overlayEl.style.transform = "scale(1)";
 
-    // Honor reduced-motion accessibility preference with a gentle 0.55s reveal
-    const prefersReduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    if (prefersReduced) {
-      setTimeout(() => finishIntro(overlayEl, onReveal), 550);
-      return;
+    if (enterBtn) {
+      enterBtn.disabled = false;
+      enterBtn.classList.remove("is-fading");
+    }
+    if (skipBtn) {
+      skipBtn.disabled = false;
+      skipBtn.classList.remove("is-fading");
     }
 
-    const onSkip = () => finishIntro(overlayEl, onReveal);
-    const onKey = (e) => {
-      if (e.key === "Escape" || e.key === " ") {
-        e.preventDefault();
-        window.removeEventListener("keydown", onKey);
-        finishIntro(overlayEl, onReveal);
+    let watchdog = null;
+    let holdTimer = null;
+    let zoomTriggered = false;
+
+    const fadeButtons = () => {
+      if (enterBtn) {
+        enterBtn.disabled = true;
+        enterBtn.classList.add("is-fading");
+      }
+      if (skipBtn) {
+        skipBtn.disabled = true;
+        skipBtn.classList.add("is-fading");
       }
     };
-    skipBtn?.addEventListener("click", onSkip, { once: true });
+
+    const startZoomPhase = () => {
+      if (!isPlaying || zoomTriggered) return;
+      zoomTriggered = true;
+      fadeButtons();
+
+      const prefersReduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      if (prefersReduced) {
+        holdTimer = setTimeout(() => finishIntro(overlayEl, onReveal), 420);
+        return;
+      }
+
+      // Safety watchdog starts only after the user clicks the button to begin zooming
+      watchdog = setTimeout(() => {
+        finishIntro(overlayEl, onReveal);
+      }, INTRO_DURATION_MS + END_HOLD_MS + 1200);
+
+      if (activeController) {
+        activeController.triggerZoom();
+      }
+    };
+
+    const onEnterClick = () => startZoomPhase();
+    const onSkipClick = () => finishIntro(overlayEl, onReveal);
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        finishIntro(overlayEl, onReveal);
+      } else if (e.key === "Enter" || e.key === " ") {
+        if (!zoomTriggered) {
+          e.preventDefault();
+          startZoomPhase();
+        }
+      }
+    };
+
+    enterBtn?.addEventListener("click", onEnterClick);
+    skipBtn?.addEventListener("click", onSkipClick);
     window.addEventListener("keydown", onKey);
 
-    const atlas = await getPaperAtlas();
+    activeCleanup = () => {
+      clearTimeout(watchdog);
+      clearTimeout(holdTimer);
+      enterBtn?.removeEventListener("click", onEnterClick);
+      skipBtn?.removeEventListener("click", onSkipClick);
+      window.removeEventListener("keydown", onKey);
+    };
+
+    const atlas = await getMixedDatasetAtlas();
     if (!isPlaying) return;
 
-    // Hard watchdog timer so a throttled tab or GPU hiccup can never trap the overlay
-    const watchdog = setTimeout(() => {
-      window.removeEventListener("keydown", onKey);
-      finishIntro(overlayEl, onReveal);
-    }, INTRO_DURATION_MS + 1200);
-
-    activeStop = startWebGLTunnel(
-      canvas,
-      atlas,
-      () => {},
-      () => {
-        clearTimeout(watchdog);
-        window.removeEventListener("keydown", onKey);
+    activeController = startWebGLTunnel(canvas, atlas, () => {
+      clearTimeout(watchdog);
+      holdTimer = setTimeout(() => {
         finishIntro(overlayEl, onReveal);
-      }
-    );
+      }, END_HOLD_MS);
+    });
+
+    if (zoomTriggered && activeController) {
+      activeController.triggerZoom();
+    }
   }
 
   window.DigitScopeIntro = { runIntro };

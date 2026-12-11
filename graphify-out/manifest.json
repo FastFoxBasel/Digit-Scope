@@ -1,0 +1,218 @@
+{
+  "benchmarks/benchmark_300.json": {
+    "mtime": 1796764946.8605342,
+    "seen": 1797002680.6940737,
+    "ast_hash": "c2a417e54d3196b02f8706d20191e243",
+    "semantic_hash": "c2a417e54d3196b02f8706d20191e243"
+  },
+  "experiments/benchmark_eval.json": {
+    "mtime": 1796770984.0686593,
+    "seen": 1797002680.6940875,
+    "ast_hash": "4469832a1182c6094fbcd518e5e9f18c",
+    "semantic_hash": "4469832a1182c6094fbcd518e5e9f18c"
+  },
+  "pyproject.toml": {
+    "mtime": 1796692527.0133762,
+    "seen": 1797002680.694094,
+    "ast_hash": "f56a6009acd8b04cfbaa1690b5ad2cf6",
+    "semantic_hash": "f56a6009acd8b04cfbaa1690b5ad2cf6"
+  },
+  "src/digitscope/__init__.py": {
+    "mtime": 1796766171.9534483,
+    "seen": 1797002680.6940978,
+    "ast_hash": "ee2d4c24fecbfd403e9cd1c836a9ca98",
+    "semantic_hash": "ee2d4c24fecbfd403e9cd1c836a9ca98"
+  },
+  "src/digitscope/calibrate_and_umap.py": {
+    "mtime": 1796794540.5433955,
+    "seen": 1797002680.6941013,
+    "ast_hash": "97132f0e3d03d6372e31fcbb19b4c635",
+    "semantic_hash": "97132f0e3d03d6372e31fcbb19b4c635"
+  },
+  "src/digitscope/data.py": {
+    "mtime": 1796768437.752589,
+    "seen": 1797002680.694104,
+    "ast_hash": "0883e7dd8e1799c24d91fad1679a8116",
+    "semantic_hash": "0883e7dd8e1799c24d91fad1679a8116"
+  },
+  "src/digitscope/evaluate.py": {
+    "mtime": 1796765076.407258,
+    "seen": 1797002680.6941068,
+    "ast_hash": "c5545524bdce1b367afaf98af082e676",
+    "semantic_hash": "c5545524bdce1b367afaf98af082e676"
+  },
+  "src/digitscope/export_onnx.py": {
+    "mtime": 1796855717.0415294,
+    "seen": 1797002680.6941094,
+    "ast_hash": "b3d4b2a8b11623c311afaff00debbfbd",
+    "semantic_hash": "b3d4b2a8b11623c311afaff00debbfbd"
+  },
+  "src/digitscope/fashion_models.py": {
+    "mtime": 1796959568.2652638,
+    "seen": 1797002680.6941118,
+    "ast_hash": "31cf2d4ebef636c50850ea948d55e0fd",
+    "semantic_hash": "31cf2d4ebef636c50850ea948d55e0fd"
+  },
+  "src/digitscope/fashion_pipeline.py": {
+    "mtime": 1797001558.1748297,
+    "seen": 1797002680.6941142,
+    "ast_hash": "3342b236b266ff168afae0f58906b9ab",
+    "semantic_hash": "3342b236b266ff168afae0f58906b9ab"
+  },
+  "src/digitscope/models.py": {
+    "mtime": 1796855716.5375364,
+    "seen": 1797002680.6941166,
+    "ast_hash": "70416b4f8da7ef144cabd861e25541fd",
+    "semantic_hash": "70416b4f8da7ef144cabd861e25541fd"
+  },
+  "src/digitscope/neuron_atlas.py": {
+    "mtime": 1796854873.451506,
+    "seen": 1797002680.6941197,
+    "ast_hash": "77ad6612832e20629cac482042669130",
+    "semantic_hash": "77ad6612832e20629cac482042669130"
+  },
+  "src/digitscope/preprocess.py": {
+    "mtime": 1796762944.6393676,
+    "seen": 1797002680.6941223,
+    "ast_hash": "2731e25a86817c5fa1f29c60d2b336ea",
+    "semantic_hash": "2731e25a86817c5fa1f29c60d2b336ea"
+  },
+  "src/digitscope/train.py": {
+    "mtime": 1796768438.4285321,
+    "seen": 1797002680.6941247,
+    "ast_hash": "ffb425ea02c344e6455a9633e04e48db",
+    "semantic_hash": "ffb425ea02c344e6455a9633e04e48db"
+  },
+  "tests/test_fashion_pipeline.py": {
+    "mtime": 1797001589.4297526,
+    "seen": 1797002680.6941273,
+    "ast_hash": "70d15da6a313078929164981c6b044f3",
+    "semantic_hash": "70d15da6a313078929164981c6b044f3"
+  },
+  "tests/test_models_and_ood.py": {
+    "mtime": 1796768439.0889492,
+    "seen": 1797002680.69413,
+    "ast_hash": "c4682796e5408b4e1717092c12a5fa53",
+    "semantic_hash": "c4682796e5408b4e1717092c12a5fa53"
+  },
+  "tests/test_neuron_atlas.py": {
+    "mtime": 1796855065.524759,
+    "seen": 1797002680.6941323,
+    "ast_hash": "0316d4e801b4d89efa10242084ae6d99",
+    "semantic_hash": "0316d4e801b4d89efa10242084ae6d99"
+  },
+  "tests/test_onnx_parity.py": {
+    "mtime": 1796855883.157917,
+    "seen": 1797002680.6941347,
+    "ast_hash": "5ef55a324c57334af10d37d98a604cb8",
+    "semantic_hash": "5ef55a324c57334af10d37d98a604cb8"
+  },
+  "tests/test_preprocess.py": {
+    "mtime": 1796762945.1095855,
+    "seen": 1797002680.6941373,
+    "ast_hash": "fa7abf39f1e68f566a2e9da561e264cd",
+    "semantic_hash": "fa7abf39f1e68f566a2e9da561e264cd"
+  },
+  "web/app.js": {
+    "mtime": 1797002314.3874135,
+    "seen": 1797002680.69414,
+    "ast_hash": "fbf943184777de22eea23eaac28c9600",
+    "semantic_hash": "fbf943184777de22eea23eaac28c9600"
+  },
+  "web/assets/fashion_samples.json": {
+    "mtime": 1797000946.350455,
+    "seen": 1797002680.6941426,
+    "ast_hash": "3b432dad0aa2bb1769dde0b3d14e0295",
+    "semantic_hash": "3b432dad0aa2bb1769dde0b3d14e0295"
+  },
+  "web/assets/mnist_samples.json": {
+    "mtime": 1796694719.0646102,
+    "seen": 1797002680.694145,
+    "ast_hash": "96ce9dccc0e53c350985a9817d93ff68",
+    "semantic_hash": "96ce9dccc0e53c350985a9817d93ff68"
+  },
+  "web/intro-tunnel.js": {
+    "mtime": 1797002030.855679,
+    "seen": 1797002680.694148,
+    "ast_hash": "312fb30151a4285ca15e505c4caf283b",
+    "semantic_hash": "312fb30151a4285ca15e505c4caf283b"
+  },
+  "web/models/fashion_neuron_atlas.json": {
+    "mtime": 1796959850.6248121,
+    "seen": 1797002680.6941507,
+    "ast_hash": "8b9d2289a9910ff352ecbc6004500ac8",
+    "semantic_hash": "8b9d2289a9910ff352ecbc6004500ac8"
+  },
+  "web/models/fashion_test_atlas.json": {
+    "mtime": 1797001622.3437097,
+    "seen": 1797002680.6941533,
+    "ast_hash": "b9a88cd8a6003aeda375c4838b54064e",
+    "semantic_hash": "b9a88cd8a6003aeda375c4838b54064e"
+  },
+  "web/models/neuron_atlas.json": {
+    "mtime": 1796854908.2227848,
+    "seen": 1797002680.694156,
+    "ast_hash": "5f974bfac72ec933d2f44c8d34bf0149",
+    "semantic_hash": "5f974bfac72ec933d2f44c8d34bf0149"
+  },
+  "web/models/test_atlas.json": {
+    "mtime": 1796794759.2628343,
+    "seen": 1797002680.6941586,
+    "ast_hash": "7ae66b0cd226a7b6c5ad4a44922a789b",
+    "semantic_hash": "7ae66b0cd226a7b6c5ad4a44922a789b"
+  },
+  "web/preprocess.js": {
+    "mtime": 1796762784.904276,
+    "seen": 1797002680.6941612,
+    "ast_hash": "7674ff60aa46f0775f467e3c0678a4d1",
+    "semantic_hash": "7674ff60aa46f0775f467e3c0678a4d1"
+  },
+  "web/xray-network.js": {
+    "mtime": 1797001017.037597,
+    "seen": 1797002680.694164,
+    "ast_hash": "7c35deaf6421e3e0d18757e1896842df",
+    "semantic_hash": "7c35deaf6421e3e0d18757e1896842df"
+  },
+  "README.md": {
+    "mtime": 1796959966.463817,
+    "seen": 1797002680.694167,
+    "ast_hash": "0f84a4c5ff887c75232cf5fd5595d609",
+    "semantic_hash": "0f84a4c5ff887c75232cf5fd5595d609"
+  },
+  "web/benchmark.html": {
+    "mtime": 1796959598.279747,
+    "seen": 1797002680.6941693,
+    "ast_hash": "ed30ec87449e8917b49404eb3c98e7d1",
+    "semantic_hash": "ed30ec87449e8917b49404eb3c98e7d1"
+  },
+  "web/index.html": {
+    "mtime": 1797002322.622874,
+    "seen": 1797002680.694172,
+    "ast_hash": "2c193d783580137241808fe36ba98bbd",
+    "semantic_hash": "2c193d783580137241808fe36ba98bbd"
+  },
+  "web/assets/fashion_samples.png": {
+    "mtime": 1797000946.348444,
+    "seen": 1797002680.6941743,
+    "ast_hash": "90f041b726de4e3dae4c385a9b74f37d",
+    "semantic_hash": "90f041b726de4e3dae4c385a9b74f37d"
+  },
+  "web/assets/mnist_samples.png": {
+    "mtime": 1796694719.062618,
+    "seen": 1797002680.6941767,
+    "ast_hash": "bd62b489c1ecbd5b4185f5b211652544",
+    "semantic_hash": "bd62b489c1ecbd5b4185f5b211652544"
+  },
+  "web/models/fashion_neuron_sprites.png": {
+    "mtime": 1796959851.5044503,
+    "seen": 1797002680.6941793,
+    "ast_hash": "bfd902a80120c20775e9bad9a80b0376",
+    "semantic_hash": "bfd902a80120c20775e9bad9a80b0376"
+  },
+  "web/models/neuron_sprites.png": {
+    "mtime": 1796854908.4863894,
+    "seen": 1797002680.6941817,
+    "ast_hash": "0faeb6b50d977b65e331c5d97b9e1f4d",
+    "semantic_hash": "0faeb6b50d977b65e331c5d97b9e1f4d"
+  }
+}

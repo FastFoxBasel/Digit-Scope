@@ -1,11 +1,29 @@
-Digit Scope (work in progress) turns the classic "MNIST Digit Classifier", a convolutional neural network trained on 28×28 grayscale digits, into a full-scale interactive web application where users can draw or upload multiple digits on a live canvas, going well beyond pre-cropped MNIST data.
+# FeatureScope
 
-It also opens up the "black box" of the CNN in real time, showing how the convolutional layers break a 28×28 sketch into edges, curves, and heatmaps of the exact strokes driving each prediction, instead of forcing a blind guess when probabilities are spread thin, it flags low-certainty inputs as uncertain, rather than embarrassing itself by confidently calling a smiley face an 8.
+**FeatureScope** is a browser-native, glass-box CNN inspection studio running PyTorch-trained convolutional neural networks locally in WebAssembly via ONNX Runtime Web — with zero backend servers required.
 
-A core milestone of the project is a split-screen model duel comparing the baseline CNN I started with against an augmented, normalized, and calibrated CNN, letting users test tough, tilted, or off-center drawings on both models side-by-side to see how the hardened version holds up.
+Switch seamlessly between **Digits · MNIST** and **Fashion · Apparel (Fashion-MNIST)** directly from the topbar or studio bench.
 
-Lastly, the app includes an interactive error and embedding explorer: a clickable confusion matrix that lets users see where the model fails most, filter specific confusion pairs (for example, 4 predicted as 9), and sort mistakes by highest-confidence errors, exposing both ambiguous handwriting and questionable labels inside MNIST itself.
+## What You Can Inspect
 
-Alongside it, a "2D UMAP" map of the network's internal 50-feature representations plots all 10,000 test digits as visual clusters, highlighting mistakes in red along the borders where look-alike digits (4 vs. 9, 3 vs. 5) overlap.
+- **Dual-Mode Interactive Canvas:** Draw single or multi-item sketches (such as `2026` or a 3-garment outfit), erase with right-click, apply real-time distortions (rotation, shift, stroke morphology, noise), or click **Sample real Fashion-MNIST** to load real 28×28 test garments across all 10 apparel classes.
+- **Live Side-by-Side Model Duel:**
+  - **Digits · MNIST:** `BaselineCNN` vs. `HardenedCNN` (temperature-calibrated with Mahalanobis OOD rejection and MNIST center-of-mass framing + x-overlap merging).
+  - **Fashion · Apparel:** `BaseLineFashionCNN` (TinyVGG · 84.32%) vs. `Hardened Fashion Cascade` (Large CNN + 3-class Weighted Specialist · 93.11%). When the base model predicts `{T-shirt/top, Coat, Shirt}`, the **Cascade Specialist Active** badge highlights the live base vs. specialist probability shift.
+- **6-Layer Interactive Neural Network X-Ray & Mechanistic Neuron Inspector:**
+  - Trace live activations across every layer in compact or full-screen mode (all 170 hidden + output neurons for Digits; all 490 neurons for Fashion Base Large CNN, plus a **Base Large CNN | Weighted Specialist** stage toggle).
+  - Click any neuron to inspect its live spatial activation on your drawing, learned 3×3 kernel / prototype / top-activating dataset examples, 10-class selectivity chart, and clickable upstream/downstream circuit wiring.
+- **Feature Maps, 28×28 Batched Occlusion & 10,000-Sample UMAP Radar:** Watch top-8 channel maps, 49-patch occlusion sensitivity heatmaps, and live multi-item trajectories projected onto a 10,000-sample parametric UMAP map.
+- **Synchronized Dual 10×10 Error Atlas:** Compare confusion matrices and highest-confidence mistakes for both models side-by-side, filter by shared vs. model-specific errors, and click any off-diagonal pair to inspect misclassified samples.
 
+## Running Locally
 
+Serve the `web/` directory with any static HTTP server (required for ONNX Runtime Web WASM and fetch):
+
+```bash
+python -m http.server 8000 --directory web
+```
+
+Then open `http://localhost:8000` in your browser.
+
+> Note: The Python training, calibration, UMAP, and export utilities live in the `digitscope` package under `src/digitscope/`.

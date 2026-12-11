@@ -100,6 +100,10 @@ def export_glassbox_onnx(
         "conv2_energy",
         "conv3_energy",
         "embedding",
+        "conv1_maps",
+        "conv2_maps",
+        "conv3_maps",
+        "fc1_spatial",
     ]
     dynamic_axes = {"input": {0: "batch_size"}}
     for name in output_names:
