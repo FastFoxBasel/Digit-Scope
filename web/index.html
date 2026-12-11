@@ -400,9 +400,14 @@
                 </div>
 
                 <div class="nn-graph-wrap" id="nn-graph-wrap">
-                  <canvas id="nn-graph-canvas"></canvas>
+                  <canvas
+                    id="nn-graph-canvas"
+                    tabindex="0"
+                    aria-label="Interactive neural-network X-ray. Use arrow keys or WASD to navigate neurons."
+                    aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight W A S D"
+                  ></canvas>
 
-                  <!-- Interactive Mechanistic Neuron Inspector Drawer (opens on left-click) -->
+                  <!-- Interactive Mechanistic Neuron Inspector Drawer (opens on click or keyboard selection) -->
                   <aside
                     class="nn-inspector"
                     id="nn-inspector"
@@ -587,7 +592,7 @@
               <div class="subblock__label">
                 <span id="base-mistake-title">Highest-confidence baseline mistakes</span>
               </div>
-              <div class="mistake-grid" id="base-mistake-grid"></div>
+              <div class="mistake-grid" id="base-mistake-grid" data-lenis-prevent></div>
             </div>
           </div>
 
@@ -609,7 +614,7 @@
               <div class="subblock__label">
                 <span id="hard-mistake-title">Highest-confidence hardened mistakes</span>
               </div>
-              <div class="mistake-grid" id="hard-mistake-grid"></div>
+              <div class="mistake-grid" id="hard-mistake-grid" data-lenis-prevent></div>
             </div>
           </div>
         </div>

@@ -338,6 +338,64 @@
       }
     }
 
+    _moveSelection(direction) {
+      const layers = this.nodesByLayer;
+      if (!layers.length) return;
+
+      let layerIdx = this.selectedNode ? this.selectedNode.layerIdx : -1;
+      let nodeIdx = -1;
+      const selectedLayer = layers[layerIdx];
+      if (selectedLayer && selectedLayer.length && this.selectedNode) {
+        nodeIdx = selectedLayer.findIndex((node) => node.realIdx === this.selectedNode.realIdx);
+        if (nodeIdx < 0) {
+          nodeIdx = selectedLayer.reduce(
+            (bestIdx, node, idx) =>
+              Math.abs(node.realIdx - this.selectedNode.realIdx) <
+              Math.abs(selectedLayer[bestIdx].realIdx - this.selectedNode.realIdx)
+                ? idx
+                : bestIdx,
+            0
+          );
+        }
+      }
+
+      if (nodeIdx < 0) {
+        layerIdx = layers[1] && layers[1].length ? 1 : layers.findIndex((layer) => layer.length > 0);
+        if (layerIdx < 0) return;
+        nodeIdx = Math.floor((layers[layerIdx].length - 1) / 2);
+      }
+
+      if (direction.layer !== 0) {
+        const targetLayerIdx = layerIdx + direction.layer;
+        const targetLayer = layers[targetLayerIdx];
+        if (!targetLayer || !targetLayer.length) return;
+
+        const current = layers[layerIdx][nodeIdx];
+        let bestIdx = 0;
+        let bestStrength = -1;
+        // Match rendered link strength; ties use neuron index, not screen position.
+        for (let idx = 0; idx < targetLayer.length; idx++) {
+          const candidate = targetLayer[idx];
+          const strength = Math.max(0, current.act) * Math.max(0, candidate.act);
+          if (
+            strength > bestStrength ||
+            (strength === bestStrength && candidate.realIdx < targetLayer[bestIdx].realIdx)
+          ) {
+            bestIdx = idx;
+            bestStrength = strength;
+          }
+        }
+        layerIdx = targetLayerIdx;
+        nodeIdx = bestIdx;
+      } else {
+        const targetNodeIdx = nodeIdx + direction.vertical;
+        if (targetNodeIdx < 0 || targetNodeIdx >= layers[layerIdx].length) return;
+        nodeIdx = targetNodeIdx;
+      }
+
+      this.selectNeuron(layerIdx, layers[layerIdx][nodeIdx].realIdx);
+    }
+
     _hitTest(clientX, clientY) {
       const rect = this.canvas.getBoundingClientRect();
       if (!rect.width || !rect.height) return null;
@@ -377,9 +435,29 @@
         this.canvas.style.cursor = "default";
       });
 
+      this.canvas.addEventListener("keydown", (e) => {
+        const key = e.key.toLowerCase();
+        const direction = {
+          arrowup: { layer: 0, vertical: -1 },
+          w: { layer: 0, vertical: -1 },
+          arrowdown: { layer: 0, vertical: 1 },
+          s: { layer: 0, vertical: 1 },
+          arrowleft: { layer: -1, vertical: 0 },
+          a: { layer: -1, vertical: 0 },
+          arrowright: { layer: 1, vertical: 0 },
+          d: { layer: 1, vertical: 0 },
+        }[key];
+        if (!direction || e.altKey || e.ctrlKey || e.metaKey) return;
+        e.preventDefault();
+        this.hoverNode = null;
+        this.canvas.style.cursor = "default";
+        this._moveSelection(direction);
+      });
+
       // Left-click selects a neuron to inspect what it represents; clicking it again or empty canvas clears selection
       this.canvas.addEventListener("pointerdown", (e) => {
         if (e.button !== 0) return;
+        this.canvas.focus({ preventScroll: true });
         const found = this._hitTest(e.clientX, e.clientY);
         if (found) {
           if (
@@ -930,7 +1008,7 @@
         const pct = (node.act * 100).toFixed(1);
         ctx.fillStyle = "#ededed";
         ctx.fillText(
-          `${node.label} · ${pct}% · click to inspect`,
+          `${node.label} · ${pct}% · click or use arrows/WASD to inspect`,
           readoutX,
           readoutY
         );
@@ -946,8 +1024,8 @@
       } else if (st) {
         ctx.fillStyle = "rgba(161, 161, 166, 0.85)";
         const modeHint = expanded
-          ? `all ${totalNeurons} hidden + output neurons · click any neuron`
-          : "click any neuron to inspect";
+          ? `all ${totalNeurons} hidden + output neurons · click or use arrows/WASD`
+          : "click or use arrows/WASD to inspect";
         ctx.fillText(
           `${itemWord} #${st.digitIdx + 1}/${st.totalDigits} → Pred ${st.predLabel} · ${modeHint}`,
           readoutX,
@@ -957,8 +1035,8 @@
         ctx.fillStyle = "rgba(133, 133, 139, 0.78)";
         ctx.fillText(
           expanded
-            ? `Full ${arch.modelName} topology (Input 784 minimized) · click any neuron to inspect`
-            : "Click any neuron to inspect what it represents",
+            ? `Full ${arch.modelName} topology (Input 784 minimized) · click or use arrows/WASD`
+            : "Click or use arrows/WASD to inspect a neuron",
           readoutX,
           readoutY
         );
