@@ -783,6 +783,7 @@
 
         // Pass B: active colored pathways, hovered/selected neuron fan-in/fan-out, and sparks
         const isDense = pairCount > 6000;
+        const dstIncoming = st ? new Uint8Array(dstLayer.length) : null;
         for (let i = 0; i < srcLayer.length; i++) {
           const a = srcLayer[i];
           const srcFocused = focusNode && focusNode.layerIdx === l && focusNode.nodeIdx === i;
@@ -802,6 +803,8 @@
               // Keep hovered fan-out ultra responsive even on 256 idle targets
               continue;
             }
+
+            if (dstIncoming) dstIncoming[j] = 1;
 
             const dimmed = focusNode && !isHighlighted;
             let alpha = st
@@ -832,6 +835,69 @@
               ctx.arc(px, py, (1.05 + strength * 1.1) * dpr, 0, Math.PI * 2);
               ctx.fillStyle = rgbCss(b.color, 0.82);
               ctx.fill();
+            }
+          }
+        }
+
+        // Guarantee every lit-up neuron connects to top active source neurons in the previous layer
+        if (st && dstIncoming) {
+          const minSources = isDense ? 2 : 3;
+          const activeSrcIndices = [];
+          for (let i = 0; i < srcLayer.length; i++) {
+            if (srcLayer[i].act > 0.05) activeSrcIndices.push(i);
+          }
+          activeSrcIndices.sort((ia, ib) => srcLayer[ib].act - srcLayer[ia].act);
+          let topSrcIndices = activeSrcIndices.slice(0, minSources);
+          if (topSrcIndices.length === 0 && srcLayer.length > 0) {
+            let bestIdx = 0;
+            for (let i = 1; i < srcLayer.length; i++) {
+              if (srcLayer[i].act > srcLayer[bestIdx].act) bestIdx = i;
+            }
+            topSrcIndices = [bestIdx];
+          }
+
+          for (let j = 0; j < dstLayer.length; j++) {
+            const b = dstLayer[j];
+            if (b.act <= 0.10 || dstIncoming[j] !== 0) continue;
+            const dstFocused = focusNode && focusNode.layerIdx === l + 1 && focusNode.nodeIdx === j;
+
+            for (let s = 0; s < topSrcIndices.length; s++) {
+              const srcIdx = topSrcIndices[s];
+              const a = srcLayer[srcIdx];
+              const srcFocused = focusNode && focusNode.layerIdx === l && focusNode.nodeIdx === srcIdx;
+              const isHighlighted = srcFocused || dstFocused;
+              const strength = a.act * b.act;
+              const effStrength = Math.max(0.22, strength);
+              const dimmed = focusNode && !isHighlighted;
+
+              let alpha =
+                0.05 +
+                Math.pow(effStrength, 0.85) * (isDense ? 0.44 : pairCount > 1500 ? 0.52 : 0.62);
+              if (isHighlighted) {
+                alpha = Math.min(0.95, 0.2 + effStrength * 0.72);
+              }
+              if (dimmed) alpha *= 0.14;
+
+              ctx.beginPath();
+              ctx.moveTo(a.x, a.y);
+              ctx.lineTo(b.x, b.y);
+              ctx.strokeStyle = rgbCss(b.color, alpha);
+              ctx.lineWidth =
+                ((isDense ? 0.42 : pairCount > 1500 ? 0.48 : 0.6) +
+                  effStrength * (isDense ? 0.95 : pairCount > 1500 ? 1.15 : 1.45) +
+                  (isHighlighted ? 0.55 : 0)) *
+                dpr;
+              ctx.stroke();
+
+              if (strength > 0.36 && !dimmed && (srcIdx + j) % sparkStride === 0) {
+                const t = (this.pulsePhase + l * 0.19 + (srcIdx * 0.09 + j * 0.13)) % 1;
+                const px = a.x + (b.x - a.x) * t;
+                const py = a.y + (b.y - a.y) * t;
+                ctx.beginPath();
+                ctx.arc(px, py, (1.05 + strength * 1.1) * dpr, 0, Math.PI * 2);
+                ctx.fillStyle = rgbCss(b.color, 0.82);
+                ctx.fill();
+              }
             }
           }
         }
