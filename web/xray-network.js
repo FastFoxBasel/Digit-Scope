@@ -179,42 +179,6 @@
     return indices;
   }
 
-  /**
-   * Shape dense Conv channel energies into an FC1-like sparse brightness distribution:
-   * ~70-72% resting dark nodes, ~15% dim/mid active nodes, and ~10-15% bright selective nodes.
-   */
-  function shapeConvToSparse(rawActs, indices = null, floorQuantile = 0.72, gamma = 1.35) {
-    const len = indices ? indices.length : rawActs ? rawActs.length : 0;
-    const out = new Float32Array(len);
-    if (!rawActs || len === 0) return out;
-
-    const vals = new Float32Array(len);
-    let maxV = 0;
-    for (let k = 0; k < len; k++) {
-      const idx = indices ? indices[k] : k;
-      const v = Math.max(0, rawActs[idx] || 0);
-      vals[k] = v;
-      if (v > maxV) maxV = v;
-    }
-    if (maxV <= 1e-5) return out;
-
-    const sorted = Array.from(vals).sort((a, b) => a - b);
-    let floor = sorted[Math.min(len - 1, Math.floor(len * floorQuantile))];
-    if (maxV - floor <= 1e-5) {
-      floor = sorted[0];
-    }
-    const denom = Math.max(maxV - floor, 1e-5);
-    for (let k = 0; k < len; k++) {
-      if (vals[k] <= floor) {
-        out[k] = 0;
-      } else {
-        const rel = Math.min(1, (vals[k] - floor) / denom);
-        out[k] = Math.pow(rel, gamma);
-      }
-    }
-    return out;
-  }
-
   const DEFAULT_DIGITS_ARCH = {
     mode: "digits",
     modelName: "HardenedCNN",
@@ -574,21 +538,16 @@
         const spec = specs[l];
         const total = spec.count;
         const acts = layerActs[l];
-        const isConvLayer = l >= 1 && l <= 3;
         const shouldSample = !expanded && total > 24;
         const nodeColor = spec.fixedColor || NEUTRAL_HIDDEN_COLOR;
 
         if (shouldSample) {
           const sampleIndices = pickSplitIndices(total, 8);
-          const shapedActs =
-            st && isConvLayer ? shapeConvToSparse(acts, sampleIndices, 0.70, 1.35) : null;
           const rSample = computeHiddenRadius(sampleIndices.length, spanY, false, dpr);
           for (let idx = 0; idx < sampleIndices.length; idx++) {
             const realIdx = sampleIndices[idx];
             const isBot = idx >= 8;
             const frac = isBot ? 0.56 + ((idx - 8) / 7) * 0.44 : (idx / 7) * 0.44;
-            const rawAct = acts[realIdx] || 0;
-            const visAct = shapedActs ? shapedActs[idx] : rawAct;
             const label =
               l === 4
                 ? `${spec.labelPrefix}[${realIdx}] (${spec.spatialText})`
@@ -598,21 +557,16 @@
               y: topPad + frac * spanY,
               r: rSample,
               realIdx,
-              act: visAct,
-              rawAct,
+              act: acts[realIdx] || 0,
               color: nodeColor,
               label,
             });
           }
           ellipses.push({ x: xCols[l], y: midY });
         } else {
-          const shapedActs =
-            st && isConvLayer ? shapeConvToSparse(acts, null, 0.72, 1.35) : null;
           const rFull = computeHiddenRadius(total, spanY, expanded, dpr);
           const denom = Math.max(1, total - 1);
           for (let i = 0; i < total; i++) {
-            const rawAct = acts[i] || 0;
-            const visAct = shapedActs ? shapedActs[i] : rawAct;
             const label =
               l === 4
                 ? `${spec.labelPrefix}[${i}]/${total - 1} (${spec.spatialText})`
@@ -622,8 +576,7 @@
               y: topPad + (i / denom) * spanY,
               r: rFull,
               realIdx: i,
-              act: visAct,
-              rawAct,
+              act: acts[i] || 0,
               color: nodeColor,
               label,
             });
@@ -753,7 +706,7 @@
         const sparkStride =
           pairCount > 20000 ? 23 : pairCount > 6000 ? 11 : pairCount > 2000 ? 4 : pairCount > 900 ? 3 : 2;
         const activeThreshold =
-          pairCount > 20000 ? 0.45 : pairCount > 6000 ? 0.36 : pairCount > 1500 ? 0.28 : 0.25;
+          pairCount > 20000 ? 0.08 : pairCount > 6000 ? 0.06 : pairCount > 1500 ? 0.04 : 0.02;
 
         // Pass A: batched resting background mesh (one stroke() call per layer pair)
         const restingAlpha = focusNode
@@ -808,7 +761,7 @@
 
             const dimmed = focusNode && !isHighlighted;
             let alpha = st
-              ? 0.05 + Math.pow(strength, 0.85) * (isDense ? 0.44 : pairCount > 1500 ? 0.52 : 0.62)
+              ? 0.04 + strength * (isDense ? 0.56 : 0.72)
               : 0.08;
             if (isHighlighted) {
               alpha = Math.min(0.95, st ? 0.2 + strength * 0.72 : 0.38);
@@ -867,14 +820,11 @@
               const srcFocused = focusNode && focusNode.layerIdx === l && focusNode.nodeIdx === srcIdx;
               const isHighlighted = srcFocused || dstFocused;
               const strength = a.act * b.act;
-              const effStrength = Math.max(0.22, strength);
               const dimmed = focusNode && !isHighlighted;
 
-              let alpha =
-                0.05 +
-                Math.pow(effStrength, 0.85) * (isDense ? 0.44 : pairCount > 1500 ? 0.52 : 0.62);
+              let alpha = 0.04 + strength * (isDense ? 0.56 : 0.72);
               if (isHighlighted) {
-                alpha = Math.min(0.95, 0.2 + effStrength * 0.72);
+                alpha = Math.min(0.95, 0.2 + strength * 0.72);
               }
               if (dimmed) alpha *= 0.14;
 
@@ -884,7 +834,7 @@
               ctx.strokeStyle = rgbCss(b.color, alpha);
               ctx.lineWidth =
                 ((isDense ? 0.42 : pairCount > 1500 ? 0.48 : 0.6) +
-                  effStrength * (isDense ? 0.95 : pairCount > 1500 ? 1.15 : 1.45) +
+                  strength * (isDense ? 0.95 : pairCount > 1500 ? 1.15 : 1.45) +
                   (isHighlighted ? 0.55 : 0)) *
                 dpr;
               ctx.stroke();
@@ -921,15 +871,10 @@
 
           ctx.beginPath();
           ctx.arc(node.x, node.y, node.r, 0, Math.PI * 2);
-          const lum = st ? Math.min(1, Math.pow(node.act, 0.72)) : 0.05;
-          if (l >= 1 && l <= 4) {
-            ctx.fillStyle = `rgb(${Math.round(16 + node.color[0] * lum)}, ${Math.round(16 + node.color[1] * lum)}, ${Math.round(18 + node.color[2] * lum)})`;
-          } else if (isWin) {
-            ctx.fillStyle = "#ededed";
-          } else {
-            const v = Math.round(16 + lum * 221);
-            ctx.fillStyle = `rgb(${v}, ${v}, ${v})`;
-          }
+          const activation = Math.max(0, Math.min(1, node.act));
+          const lum = st ? activation : 0.05;
+          const gray = Math.round(lum * 255);
+          ctx.fillStyle = `rgb(${gray}, ${gray}, ${gray})`;
           ctx.fill();
 
           ctx.strokeStyle =
@@ -982,7 +927,7 @@
       const readoutY = H - (expanded ? 18 : 11) * dpr;
       if (hov && layers[hov.layerIdx] && layers[hov.layerIdx][hov.nodeIdx]) {
         const node = layers[hov.layerIdx][hov.nodeIdx];
-        const pct = ((node.rawAct ?? node.act) * 100).toFixed(1);
+        const pct = (node.act * 100).toFixed(1);
         ctx.fillStyle = "#ededed";
         ctx.fillText(
           `${node.label} · ${pct}% · click to inspect`,
@@ -991,7 +936,7 @@
         );
       } else if (selVisual && layers[selVisual.layerIdx] && layers[selVisual.layerIdx][selVisual.nodeIdx]) {
         const node = layers[selVisual.layerIdx][selVisual.nodeIdx];
-        const pct = ((node.rawAct ?? node.act) * 100).toFixed(1);
+        const pct = (node.act * 100).toFixed(1);
         ctx.fillStyle = "#47a8ff";
         ctx.fillText(
           `Inspecting ${node.label} · ${pct}% · click background to close`,
