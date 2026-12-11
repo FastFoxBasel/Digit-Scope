@@ -245,7 +245,7 @@ const MODE_CONFIGS = {
       decodedHardLbl: "Hardened sequence",
       probTitle: "Class probabilities (0–9)",
       xraySub:
-        "Trace how each segmented digit decomposes into edge, curve, and loop activations across all six HardenedCNN layers.",
+        "Trace how each segmented digit decomposes into edge, curve, and loop activations across all six HardenedCNN layers. Focus the X-ray; arrows/WASD move up/down within a layer and left/right to the strongest activation.",
       emptyStripHtml:
         'Draw digits or choose <code>2026</code> to compare every digit pipeline',
       decomp: [
@@ -318,7 +318,7 @@ const MODE_CONFIGS = {
       decodedHardLbl: "Cascade prediction",
       probTitle: "Garment probabilities (10 classes)",
       xraySub:
-        "Inspect all 490 neurons across Block1–FC1–Output of the Base Large CNN, or toggle to the Weighted Specialist triggered on T-shirt/top, Coat, and Shirt.",
+        "Inspect all 490 neurons across Block1–FC1–Output of the Base Large CNN, or toggle to the Weighted Specialist triggered on T-shirt/top, Coat, and Shirt. Focus the X-ray; arrows/WASD move up/down within a layer and left/right to the strongest activation.",
       emptyStripHtml:
         'Sample a real Fashion-MNIST garment or choose <code>Outfit (3 items)</code> to trace every pipeline',
       decomp: [
